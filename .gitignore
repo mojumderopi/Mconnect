@@ -1,0 +1,31 @@
+# Go build output
+/dist/
+/bin/
+*.exe
+*.exe~
+*.dll
+
+# Go caches and test artifacts
+*.test
+*.out
+coverage.out
+
+# Windows metadata
+Thumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+
+# Local configuration and secrets
+config.json
+*.key
+*.pem
+tsnet-state/
+
+# IDE and editor files
+.vscode/
+.idea/
+*.swp
+*** Add File: go.mod
+module github.com/pc-hub/pc-hub
+
+go 1.27.0
