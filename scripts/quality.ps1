@@ -26,4 +26,4 @@ if ($govulncheck) {
 }
 if ($LASTEXITCODE -ne 0) { throw "govulncheck failed" }
 
-Write-Host "Phase 1 quality checks passed"
+Write-Host "Repository quality checks passed"
