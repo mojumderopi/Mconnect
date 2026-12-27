@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/pc-hub/pc-hub/internal/api/peer"
+	"github.com/pc-hub/pc-hub/internal/pipe"
 	"github.com/pc-hub/pc-hub/internal/security"
 	"github.com/pc-hub/pc-hub/web"
 )
@@ -22,14 +23,27 @@ type PeerTarget struct {
 }
 
 type Handler struct {
-	Guard      *security.LocalGuard
-	Peers      map[string]PeerTarget
-	PeerClient *peer.Client
-	mu         sync.RWMutex
+	Guard                *security.LocalGuard
+	Peers                map[string]PeerTarget
+	PeerClient           *peer.Client
+	Core                 pipeCore
+	mu                   sync.RWMutex
+	autoTrimEnabled      bool
+	trimThresholdPercent int
+}
+
+type pipeCore interface {
+	Dispatch(pipe.Request) pipe.Response
 }
 
 func NewHandler(guard *security.LocalGuard, peers map[string]PeerTarget, peerClient *peer.Client) *Handler {
-	return &Handler{Guard: guard, Peers: peers, PeerClient: peerClient}
+	return &Handler{
+		Guard:                guard,
+		Peers:                peers,
+		PeerClient:           peerClient,
+		autoTrimEnabled:      false,
+		trimThresholdPercent: 85,
+	}
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -78,6 +92,11 @@ func (h *Handler) session(w http.ResponseWriter, r *http.Request) {
 		writeLocalError(w, http.StatusForbidden, "origin_denied")
 		return
 	}
+	if h.Guard.HasSession(r) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]string{"token": h.Guard.Token})
+		return
+	}
 	token, issued := h.Guard.IssueSession(w)
 	if !issued {
 		writeLocalError(w, http.StatusConflict, "session_already_created")
@@ -93,6 +112,8 @@ func (h *Handler) api(w http.ResponseWriter, r *http.Request) {
 		h.devices(w)
 	case r.Method == http.MethodGet && r.URL.Path == "/api/search":
 		h.search(w, r)
+	case r.Method == http.MethodPost && r.URL.Path == "/api/trim-settings":
+		h.trimSettings(w, r)
 	default:
 		h.forwardDevice(w, r)
 	}
@@ -102,8 +123,25 @@ func (h *Handler) devices(w http.ResponseWriter) {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	devices := make([]map[string]any, 0, len(h.Peers)+1)
+	ramUsed := uint64(0)
+	if h.Core != nil {
+		result := h.Core.Dispatch(pipe.Request{Command: "processes", Fields: map[string]any{}})
+		if result.OK {
+			var processes []struct {
+				MemoryBytes uint64 `json:"memory_bytes"`
+			}
+			if payload, err := json.Marshal(result.Data); err == nil {
+				_ = json.Unmarshal(payload, &processes)
+			}
+			for _, process := range processes {
+				ramUsed += process.MemoryBytes
+			}
+		}
+	}
 	devices = append(devices, map[string]any{
-		"id": "laptop", "name": "Laptop", "online": true, "last_seen_unix_ms": time.Now().UnixMilli(),
+		"id": "laptop", "name": "Laptop", "online": h.Core != nil,
+		"ram_used_bytes": ramUsed, "ram_total_bytes": uint64(0),
+		"last_seen_unix_ms": time.Now().UnixMilli(),
 	})
 	for id, target := range h.Peers {
 		devices = append(devices, map[string]any{
@@ -121,6 +159,82 @@ func (h *Handler) search(w http.ResponseWriter, r *http.Request) {
 	writeLocalJSON(w, http.StatusOK, map[string]any{"results": []any{}, "offline": []any{}})
 }
 
+func (h *Handler) trimSettings(w http.ResponseWriter, r *http.Request) {
+	if r.ContentLength > 64*1024 {
+		writeLocalError(w, http.StatusRequestEntityTooLarge, "body_too_large")
+		return
+	}
+	var settings struct {
+		Enabled          bool `json:"enabled"`
+		ThresholdPercent int  `json:"threshold_percent"`
+	}
+	decoder := json.NewDecoder(io.LimitReader(r.Body, 64*1024))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&settings); err != nil {
+		writeLocalError(w, http.StatusBadRequest, "invalid_request")
+		return
+	}
+	if settings.ThresholdPercent < 50 || settings.ThresholdPercent > 100 {
+		writeLocalError(w, http.StatusBadRequest, "invalid_threshold")
+		return
+	}
+	h.mu.Lock()
+	h.autoTrimEnabled = settings.Enabled
+	h.trimThresholdPercent = settings.ThresholdPercent
+	h.mu.Unlock()
+	writeLocalJSON(w, http.StatusOK, map[string]any{
+		"enabled":           settings.Enabled,
+		"threshold_percent": settings.ThresholdPercent,
+	})
+}
+
+func (h *Handler) forwardCore(w http.ResponseWriter, r *http.Request, routeName string) {
+	if h.Core == nil {
+		writeLocalError(w, http.StatusServiceUnavailable, "core_unavailable")
+		return
+	}
+	fields := map[string]any{"device_id": "laptop"}
+	command := ""
+	switch routeName {
+	case "processes":
+		if r.Method != http.MethodGet {
+			writeLocalError(w, http.StatusMethodNotAllowed, "method_not_allowed")
+			return
+		}
+		command = "processes"
+	case "trim":
+		command = "trim"
+	case "kill":
+		command = "kill"
+	default:
+		writeLocalError(w, http.StatusNotFound, "route_not_found")
+		return
+	}
+	if command != "processes" {
+		if r.Method != http.MethodPost {
+			writeLocalError(w, http.StatusMethodNotAllowed, "method_not_allowed")
+			return
+		}
+		if r.ContentLength > 64*1024 {
+			writeLocalError(w, http.StatusRequestEntityTooLarge, "body_too_large")
+			return
+		}
+		decoder := json.NewDecoder(io.LimitReader(r.Body, 64*1024))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&fields); err != nil {
+			writeLocalError(w, http.StatusBadRequest, "invalid_request")
+			return
+		}
+		fields["device_id"] = "laptop"
+	}
+	result := h.Core.Dispatch(pipe.Request{Command: command, Fields: fields})
+	status := http.StatusOK
+	if !result.OK {
+		status = http.StatusForbidden
+	}
+	writeLocalJSON(w, status, result)
+}
+
 func (h *Handler) forwardDevice(w http.ResponseWriter, r *http.Request) {
 	parts := splitCleanPath(r.URL.Path)
 	if len(parts) != 4 || parts[0] != "api" || parts[1] != "devices" {
@@ -131,6 +245,10 @@ func (h *Handler) forwardDevice(w http.ResponseWriter, r *http.Request) {
 	routeName := parts[3]
 	if !deviceIDPattern.MatchString(deviceID) {
 		writeLocalError(w, http.StatusBadRequest, "invalid_device")
+		return
+	}
+	if deviceID == "laptop" {
+		h.forwardCore(w, r, routeName)
 		return
 	}
 	h.mu.RLock()

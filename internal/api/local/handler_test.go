@@ -80,3 +80,33 @@ func TestLocalHandlerStrictCSP(t *testing.T) {
 		t.Fatalf("unsafe CSP: %q", csp)
 	}
 }
+
+func TestTrimSettingsRejectsInvalidThreshold(t *testing.T) {
+	handler := newTestHandler(t)
+	sessionRequest := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080/api/session", nil)
+	sessionRequest.Host = handler.Guard.AllowedHost
+	sessionResponse := httptest.NewRecorder()
+	handler.ServeHTTP(sessionResponse, sessionRequest)
+
+	request := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8080/api/trim-settings",
+		strings.NewReader(`{"enabled":true,"threshold_percent":20}`))
+	request.Host = handler.Guard.AllowedHost
+	request.Header.Set("Origin", handler.Guard.AllowedOrigin)
+	request.Header.Set("X-PC-Hub-Token", handler.Guard.Token)
+	request.AddCookie(sessionResponse.Result().Cookies()[0])
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400", response.Code)
+	}
+}
+
+func TestTrimSettingsDefaultsOff(t *testing.T) {
+	handler := newTestHandler(t)
+	if handler.autoTrimEnabled {
+		t.Fatal("automatic trim must default off")
+	}
+	if handler.trimThresholdPercent != 85 {
+		t.Fatalf("default threshold = %d, want 85", handler.trimThresholdPercent)
+	}
+}

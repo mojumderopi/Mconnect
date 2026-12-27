@@ -103,3 +103,8 @@ func (g *LocalGuard) IssueSession(w http.ResponseWriter) (string, bool) {
 	http.SetCookie(w, g.SessionCookieHeader())
 	return g.Token, true
 }
+
+func (g *LocalGuard) HasSession(r *http.Request) bool {
+	cookie, err := r.Cookie("pc_hub_session")
+	return err == nil && cookie.Value == g.SessionCookie
+}

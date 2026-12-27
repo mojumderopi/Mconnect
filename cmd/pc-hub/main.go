@@ -66,6 +66,7 @@ func runLocalDashboard() error {
 		Timeout:    30 * time.Second,
 	}
 	handler := localapi.NewHandler(guard, peers, peerClient)
+	handler.Core = &pipe.Client{Timeout: 30 * time.Second}
 	server := &http.Server{
 		Addr:              "127.0.0.1:8080",
 		Handler:           handler,
