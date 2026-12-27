@@ -13,6 +13,16 @@ import (
 	"github.com/pc-hub/pc-hub/internal/mesh"
 )
 
+var allowedPeerRoutes = map[string]bool{
+	"/peer/status":    true,
+	"/peer/manifest":  true,
+	"/peer/thumb":     true,
+	"/peer/file":      true,
+	"/peer/processes": true,
+	"/peer/trim":      true,
+	"/peer/kill":      true,
+}
+
 var ErrPeerUnavailable = errors.New("peer unavailable")
 
 type Client struct {
@@ -110,6 +120,26 @@ func (c *Client) control(ctx context.Context, host, route string, body map[strin
 		return errors.New("peer rejected control request")
 	}
 	return nil
+}
+
+func (c *Client) Forward(ctx context.Context, host, route, rawQuery string, body any) (*http.Response, error) {
+	if !allowedPeerRoutes[route] {
+		return nil, errors.New("route not allowlisted")
+	}
+	if len(rawQuery) > 16384 {
+		return nil, errors.New("query too large")
+	}
+	url := "http://" + host + ":8080" + route
+	if rawQuery != "" {
+		url += "?" + rawQuery
+	}
+	method := http.MethodGet
+	if route == "/peer/trim" || route == "/peer/kill" {
+		method = http.MethodPost
+	}
+	ctxWithTimeout, cancel := context.WithTimeout(ctx, c.timeout())
+	defer cancel()
+	return c.request(ctxWithTimeout, method, url, body)
 }
 
 func (c *Client) timeout() time.Duration {
