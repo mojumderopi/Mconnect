@@ -20,6 +20,37 @@
     <p id="status" role="status">Connecting...</p>
     <section id="devices" class="device-grid" aria-label="Devices"></section>
 
+    <section class="panel search-panel" aria-labelledby="search-heading">
+      <div class="panel-header">
+        <div>
+          <p class="eyebrow">Files</p>
+          <h2 id="search-heading">Search manifests</h2>
+        </div>
+      </div>
+      <form id="search-form" class="search-form">
+        <label>
+          <span>File name</span>
+          <input id="search-query" type="search" maxlength="256" autocomplete="off">
+        </label>
+        <label>
+          <span>Type</span>
+          <input id="search-type" type="text" maxlength="32" placeholder="jpg, pdf, txt">
+        </label>
+        <label>
+          <span>Device</span>
+          <select id="search-device"><option value="">All devices</option></select>
+        </label>
+        <button type="submit">Search</button>
+      </form>
+      <div id="search-result" role="status"></div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>File</th><th>Device</th><th>Type</th><th>Size</th></tr></thead>
+          <tbody id="search-body"></tbody>
+        </table>
+      </div>
+    </section>
+
     <section class="panel" aria-labelledby="process-heading">
       <div class="panel-header">
         <div>

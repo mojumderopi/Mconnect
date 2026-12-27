@@ -7,7 +7,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const schemaVersion = 1
+const schemaVersion = 2
 
 func Open(path string) (*sql.DB, error) {
 	db, err := sql.Open("sqlite", path)
@@ -50,6 +50,7 @@ func migrate(db *sql.DB) error {
 			id TEXT PRIMARY KEY,
 			device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
 			relative_path TEXT NOT NULL,
+			absolute_path TEXT NOT NULL DEFAULT '',
 			name TEXT NOT NULL,
 			size_bytes INTEGER NOT NULL CHECK(size_bytes >= 0),
 			modified_unix_ms INTEGER NOT NULL,
@@ -71,10 +72,27 @@ func migrate(db *sql.DB) error {
 			cpu_ms INTEGER NOT NULL CHECK(cpu_ms >= 0),
 			peak_memory_bytes INTEGER NOT NULL CHECK(peak_memory_bytes >= 0)
 		)`,
+		`CREATE TABLE IF NOT EXISTS manifest_sync (
+			device_id TEXT PRIMARY KEY,
+			cursor INTEGER NOT NULL DEFAULT 0,
+			generation INTEGER NOT NULL DEFAULT 1,
+			updated_unix_ms INTEGER NOT NULL DEFAULT 0
+		)`,
 	}
 	for _, statement := range statements {
 		if _, err := tx.Exec(statement); err != nil {
 			return fmt.Errorf("apply schema migration: %w", err)
+		}
+	}
+	var columnCount int
+	if err := tx.QueryRow(
+		`SELECT COUNT(*) FROM pragma_table_info('files') WHERE name='absolute_path'`,
+	).Scan(&columnCount); err != nil {
+		return err
+	}
+	if columnCount == 0 {
+		if _, err := tx.Exec(`ALTER TABLE files ADD COLUMN absolute_path TEXT NOT NULL DEFAULT ''`); err != nil {
+			return err
 		}
 	}
 	if _, err := tx.Exec(

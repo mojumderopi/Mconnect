@@ -178,11 +178,60 @@ document.getElementById("save-settings").addEventListener("click", async () => {
   }
 });
 
+const searchForm = document.getElementById("search-form");
+const searchQuery = document.getElementById("search-query");
+const searchType = document.getElementById("search-type");
+const searchDevice = document.getElementById("search-device");
+const searchBody = document.getElementById("search-body");
+const searchResult = document.getElementById("search-result");
+
+function syncSearchDevices(items) {
+  searchDevice.replaceChildren();
+  const all = document.createElement("option");
+  all.value = "";
+  all.textContent = "All devices";
+  searchDevice.append(all);
+  for (const device of items) {
+    const option = document.createElement("option");
+    option.value = device.id;
+    option.textContent = device.name || device.id;
+    searchDevice.append(option);
+  }
+}
+
+async function runSearch(event) {
+  if (event) event.preventDefault();
+  const params = new URLSearchParams();
+  if (searchQuery.value) params.set("q", searchQuery.value);
+  if (searchType.value) params.set("type", searchType.value);
+  if (searchDevice.value) params.set("device", searchDevice.value);
+  try {
+    const result = await api(`/api/search?${params.toString()}`);
+    const records = Array.isArray(result.results) ? result.results : [];
+    searchBody.replaceChildren();
+    for (const record of records.slice(0, 500)) {
+      const row = document.createElement("tr");
+      row.innerHTML = `
+        <td>${escapeText(record.name || "")}</td>
+        <td>${escapeText(record.device_id || "")}${record.offline ? '<span class="offline-label">Offline</span>' : ""}</td>
+        <td>${escapeText(record.file_type || "")}</td>
+        <td>${formatBytes(Number(record.size_bytes || 0))}</td>`;
+      searchBody.append(row);
+    }
+    searchResult.textContent = `${records.length} result${records.length === 1 ? "" : "s"}`;
+  } catch (error) {
+    searchResult.textContent = error.message;
+  }
+}
+
+searchForm.addEventListener("submit", runSearch);
+
 (async () => {
   try {
     const session = await api("/api/session");
     token = session.token;
     await refreshDevices();
+    syncSearchDevices(devices);
     status.textContent = "Connected";
   } catch (error) {
     status.textContent = error.message || "Unavailable";

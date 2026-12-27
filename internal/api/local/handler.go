@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/pc-hub/pc-hub/internal/api/peer"
+	indexstore "github.com/pc-hub/pc-hub/internal/index"
 	"github.com/pc-hub/pc-hub/internal/pipe"
 	"github.com/pc-hub/pc-hub/internal/security"
 	"github.com/pc-hub/pc-hub/web"
@@ -27,6 +28,7 @@ type Handler struct {
 	Peers                map[string]PeerTarget
 	PeerClient           *peer.Client
 	Core                 pipeCore
+	Indexer              *indexstore.Indexer
 	mu                   sync.RWMutex
 	autoTrimEnabled      bool
 	trimThresholdPercent int
@@ -156,7 +158,25 @@ func (h *Handler) search(w http.ResponseWriter, r *http.Request) {
 		writeLocalError(w, http.StatusBadRequest, "invalid_search")
 		return
 	}
-	writeLocalJSON(w, http.StatusOK, map[string]any{"results": []any{}, "offline": []any{}})
+	if h.Indexer == nil {
+		writeLocalJSON(w, http.StatusOK, map[string]any{"results": []indexstore.Record{}, "offline": []indexstore.Record{}})
+		return
+	}
+	query := r.URL.Query().Get("q")
+	typeFilter := r.URL.Query().Get("type")
+	deviceID := r.URL.Query().Get("device")
+	results, err := h.Indexer.Search(query, typeFilter, deviceID, 500)
+	if err != nil {
+		writeLocalError(w, http.StatusBadRequest, "invalid_search")
+		return
+	}
+	offline := make([]indexstore.Record, 0)
+	for _, record := range results {
+		if record.Offline {
+			offline = append(offline, record)
+		}
+	}
+	writeLocalJSON(w, http.StatusOK, map[string]any{"results": results, "offline": offline})
 }
 
 func (h *Handler) trimSettings(w http.ResponseWriter, r *http.Request) {

@@ -13,9 +13,11 @@ import (
 	localapi "github.com/pc-hub/pc-hub/internal/api/local"
 	"github.com/pc-hub/pc-hub/internal/api/peer"
 	"github.com/pc-hub/pc-hub/internal/core"
+	indexstore "github.com/pc-hub/pc-hub/internal/index"
 	"github.com/pc-hub/pc-hub/internal/mesh"
 	"github.com/pc-hub/pc-hub/internal/pipe"
 	"github.com/pc-hub/pc-hub/internal/security"
+	storepkg "github.com/pc-hub/pc-hub/internal/store"
 )
 
 func main() {
@@ -48,6 +50,44 @@ func runLocalDashboard() error {
 	if err != nil {
 		return err
 	}
+	programData := os.Getenv("ProgramData")
+	if programData == "" {
+		programData = `C:\ProgramData`
+	}
+	dataDir := filepath.Join(programData, "PCHub", "data")
+	if err := os.MkdirAll(dataDir, 0700); err != nil {
+		return err
+	}
+	db, err := storepkg.Open(filepath.Join(dataDir, "index.db"))
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+
+	policy := core.Policy{Mode: core.NoFileAccess}
+	mode := strings.TrimSpace(os.Getenv("PCHUB_ACCESS_MODE"))
+	if mode == "allow_all" {
+		policy.Mode = core.AllowAll
+	} else if mode == "allow_selected" {
+		policy.Mode = core.AllowSelected
+		var folders []string
+		if value := os.Getenv("PCHUB_SELECTED_FOLDERS"); value != "" {
+			if err := json.Unmarshal([]byte(value), &folders); err != nil {
+				return fmt.Errorf("invalid PCHUB_SELECTED_FOLDERS")
+			}
+		}
+		policy.SelectedFolders = folders
+	}
+	indexer := indexstore.New(db, "laptop", policy)
+	if policy.Mode != core.NoFileAccess {
+		if _, err := indexer.FullScan(); err != nil {
+			return err
+		}
+		if err := indexer.StartWatcher(); err != nil {
+			return err
+		}
+		go indexer.Watch()
+	}
 	peers := make(map[string]localapi.PeerTarget)
 	if value := os.Getenv("PCHUB_PEER_MAP"); value != "" {
 		var encoded map[string]string
@@ -67,6 +107,7 @@ func runLocalDashboard() error {
 	}
 	handler := localapi.NewHandler(guard, peers, peerClient)
 	handler.Core = &pipe.Client{Timeout: 30 * time.Second}
+	handler.Indexer = indexer
 	server := &http.Server{
 		Addr:              "127.0.0.1:8080",
 		Handler:           handler,
