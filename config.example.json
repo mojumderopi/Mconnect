@@ -1,0 +1,23 @@
+{
+  "device": {
+    "name": "Laptop",
+    "role": "controller"
+  },
+  "listen": "127.0.0.1:8080",
+  "access_mode": "allow_selected",
+  "selected_folders": [],
+  "tailnet": {
+    "hostname": "pc-hub-laptop",
+    "log_upload": false,
+    "pinned_device_keys": {}
+  },
+  "automatic_trim": {
+    "enabled": false,
+    "threshold_percent": 85
+  },
+  "data_dir": "C:\\ProgramData\\PCHub",
+  "log": {
+    "max_bytes": 10485760,
+    "max_files": 3
+  }
+}

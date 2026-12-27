@@ -1,0 +1,16 @@
+# PC Hub Threat List
+
+| Threat | Defence | Test |
+|---|---|---|
+| Lost laptop | Revoke and block the Laptop pairing; no PC1/PC2 control until re-paired locally | T-LAPTOP-REVOCATION |
+| Stolen Tailscale account | Require 2FA, tagged-device keys, key pinning, and immediate account/device removal | T-ACCOUNT-2FA |
+| Hostile website | Loopback-only local server, signed-in-user check, Host/Origin allowlists, per-run token, CSP | T-HOSTILE-WEB |
+| Hostile file | Never parse untrusted content in the privileged core; size/type limits; thumbnails isolated | T-HOSTILE-FILE |
+| Local user | Restrict named pipe, configuration, state, and data directories; require administrator approval | T-LOCAL-USER |
+| Unpaired or untagged peer | Refuse at every peer route using tsnet `WhoIs`, tags, and pinned public keys | T-UNKNOWN-PEER |
+| File escape | Final resolved path policy check denies traversal, junctions, streams, short names, and links | T-FILE-ESCAPE |
+| Wrong process ended | Require PID and exact process start time; reject stale/protected processes | T-PROCESS-RACE |
+| Secret disclosure | Redact tokens and keys; never log private file content or config secrets | T-SECRET-LOG |
+| Service compromise | Network service is low-rights and core has no network listener or shell execution | T-SERVICE-BOUNDARY |
+
+No defence guarantees isolation. Windows updates and BitLocker remain mandatory.
