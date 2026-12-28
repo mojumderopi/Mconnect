@@ -1,18 +1,34 @@
+//go:build windows
+
 package core
 
 import (
 	"encoding/json"
+	"io"
 	"os"
-	"strings"
-	"sync"
+	"runtime"
+	"time"
 
 	"github.com/pc-hub/pc-hub/internal/pipe"
+	"golang.org/x/sys/windows"
 )
 
+// Server answers pipe commands. Its policy is fixed for the life of the
+// process: changing it means editing the administrator-only configuration and
+// restarting the service.
 type Server struct {
-	Policy    *Policy
-	mu        sync.RWMutex
-	AuditPath string
+	Policy  *Policy
+	Audit   io.Writer
+	cpu     cpuMeter
+	changes changeTracker
+}
+
+// Watch starts change tracking for every shared folder.
+func (s *Server) Watch() {
+	roots, _ := s.Policy.Roots()
+	for _, root := range roots {
+		go s.changes.watch(*s.Policy, root)
+	}
 }
 
 func (s *Server) Dispatch(request pipe.Request) pipe.Response {
@@ -20,7 +36,11 @@ func (s *Server) Dispatch(request pipe.Request) pipe.Response {
 	case "ping":
 		return pipe.Response{OK: true, Data: "pong"}
 	case "status":
-		return pipe.Response{OK: true, Data: map[string]string{"state": "ready"}}
+		stats, err := readStats(&s.cpu)
+		if err != nil {
+			return pipe.Response{OK: false, Error: "status query failed"}
+		}
+		return pipe.Response{OK: true, Data: stats}
 	case "processes":
 		processes, err := ListProcesses()
 		if err != nil {
@@ -53,48 +73,25 @@ func (s *Server) Dispatch(request pipe.Request) pipe.Response {
 			return pipe.Response{OK: false, Error: "kill refused"}
 		}
 		return pipe.Response{OK: true}
+	case "roots":
+		roots, err := s.policy().Roots()
+		if err != nil {
+			return pipe.Response{OK: false, Error: "folders refused"}
+		}
+		return pipe.Response{OK: true, Data: roots}
+	case "changes":
+		return pipe.Response{OK: true, Data: s.changes.take()}
 	case "list_folder":
 		path, err := pipe.DecodeString(request.Fields, "path", pipe.MaxPathBytes)
+		after, _ := request.Fields["after"].(string)
 		if err != nil {
 			return pipe.Response{OK: false, Error: "invalid folder"}
 		}
-		names, err := s.listFolder(path)
+		listing, err := s.listFolder(path, after)
 		if err != nil {
 			return pipe.Response{OK: false, Error: "folder refused"}
 		}
-		return pipe.Response{OK: true, Data: names}
-	case "open_file":
-		path, err := pipe.DecodeString(request.Fields, "file_id", pipe.MaxFileIDLength)
-		if err != nil {
-			return pipe.Response{OK: false, Error: "invalid file"}
-		}
-		file, err := s.openFile(path)
-		if err != nil {
-			return pipe.Response{OK: false, Error: "file refused"}
-		}
-		defer file.Close()
-		return pipe.Response{OK: true, Data: map[string]string{"handle": "read-only"}}
-	case "set_policy":
-		mode, err := pipe.DecodeString(request.Fields, "access_mode", 32)
-		folders, _ := request.Fields["folders"].([]any)
-		device, err2 := pipe.DecodeString(request.Fields, "device_id", 128)
-		if err != nil || err2 != nil {
-			return pipe.Response{OK: false, Error: "invalid policy"}
-		}
-		selected := make([]string, 0, len(folders))
-		for _, value := range folders {
-			text, ok := value.(string)
-			if !ok || text == "" || len(text) > pipe.MaxPathBytes {
-				return pipe.Response{OK: false, Error: "invalid folder"}
-			}
-			selected = append(selected, text)
-		}
-		s.mu.Lock()
-		s.Policy = &Policy{Mode: AccessMode(mode), SelectedFolders: selected}
-		s.mu.Unlock()
-		s.audit("policy", device, 0, 0, true)
-		_ = device
-		return pipe.Response{OK: true}
+		return pipe.Response{OK: true, Data: listing}
 	default:
 		return pipe.Response{OK: false, Error: "unknown command"}
 	}
@@ -118,60 +115,78 @@ func requiredInt64(fields map[string]any, name string) (int64, error) {
 	return int64(number), nil
 }
 
-func (s *Server) listFolder(path string) ([]string, error) {
-	s.mu.RLock()
-	policy := s.Policy
-	s.mu.RUnlock()
-	if policy == nil {
-		return nil, os.ErrPermission
+func (s *Server) policy() Policy {
+	if s.Policy == nil {
+		return Policy{Mode: NoFileAccess}
 	}
-	resolved, err := policy.Resolve(path)
-	if err != nil {
-		return nil, err
-	}
-	entries, err := os.ReadDir(resolved)
-	if err != nil {
-		return nil, err
-	}
-	names := make([]string, 0, len(entries))
-	for _, entry := range entries {
-		if policy.IsBlockedName(entry.Name()) || strings.HasPrefix(entry.Name(), ".") {
-			continue
-		}
-		names = append(names, entry.Name())
-	}
-	return names, nil
+	return *s.Policy
 }
 
-func (s *Server) openFile(fileID string) (*os.File, error) {
-	s.mu.RLock()
-	policy := s.Policy
-	s.mu.RUnlock()
-	if policy == nil {
-		return nil, os.ErrPermission
-	}
-	resolved, err := policy.Resolve(fileID)
+// listFolder runs in Windows background mode so scans yield CPU and disk to
+// whatever the user is doing.
+func (s *Server) listFolder(path, after string) (Listing, error) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	thread := uintptr(windows.CurrentThread())
+	const backgroundBegin, backgroundEnd = 0x10000, 0x20000
+	_, _, _ = procSetThreadPriority.Call(thread, backgroundBegin)
+	defer procSetThreadPriority.Call(thread, backgroundEnd)
+	return s.policy().List(path, after)
+}
+
+func (s *Server) openFile(path string) (*os.File, error) {
+	file, _, err := s.policy().Open(path)
 	if err != nil {
 		return nil, err
 	}
-	info, err := os.Stat(resolved)
-	if err != nil || info.IsDir() {
-		return nil, os.ErrPermission
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		file.Close()
+		return nil, ErrPolicyDenied
 	}
-	return os.Open(resolved)
+	return file, nil
+}
+
+// openFor duplicates a read-only handle for path into the client process.
+func (s *Server) openFor(client uint32, request pipe.Request) pipe.Response {
+	refused := pipe.Response{OK: false, Error: "file refused"}
+	path, err := pipe.DecodeString(request.Fields, "path", pipe.MaxPathBytes)
+	if err != nil {
+		return refused
+	}
+	file, err := s.openFile(path)
+	if err != nil {
+		return refused
+	}
+	defer file.Close()
+	process, err := windows.OpenProcess(windows.PROCESS_DUP_HANDLE, false, client)
+	if err != nil {
+		return refused
+	}
+	defer windows.CloseHandle(process)
+	var remote windows.Handle
+	if err := windows.DuplicateHandle(windows.CurrentProcess(), windows.Handle(file.Fd()), process, &remote,
+		windows.FILE_READ_DATA|windows.FILE_READ_ATTRIBUTES|windows.SYNCHRONIZE, false, 0); err != nil {
+		return refused
+	}
+	return pipe.Response{OK: true, Data: map[string]uint64{"handle": uint64(remote)}}
 }
 
 func (s *Server) audit(action, device string, pid int32, start int64, success bool) {
-	if s.AuditPath == "" {
-		return
-	}
-	record := map[string]any{
+	s.writeAudit(map[string]any{
 		"action":             action,
 		"device_id":          device,
 		"process_id":         pid,
 		"start_time_unix_ms": start,
 		"success":            success,
+	})
+}
+
+func (s *Server) writeAudit(record map[string]any) {
+	if s.Audit == nil {
+		return
 	}
+	record["time"] = time.Now().UTC().Format(time.RFC3339)
 	payload, _ := json.Marshal(record)
-	_ = AuditWrite(s.AuditPath, string(payload))
+	_, _ = s.Audit.Write(append(payload, '\n'))
 }

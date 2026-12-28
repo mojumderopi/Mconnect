@@ -3,8 +3,8 @@
 package core
 
 import (
-	"encoding/binary"
 	"os"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"unsafe"
@@ -70,9 +70,10 @@ func ListProcesses() ([]ProcessInfo, error) {
 			Name:      name,
 			Protected: isProtectedPID(entry.ProcessID, name),
 		}
-		if handle, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION|windows.PROCESS_SET_QUOTA, false, entry.ProcessID); err == nil {
+		if handle, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, entry.ProcessID); err == nil {
 			info.MemoryBytes = workingSet(handle)
 			info.StartTimeUnixMS = processStartTime(handle)
+			info.Protected = info.Protected || isCritical(handle)
 			windows.CloseHandle(handle)
 		}
 		processes = append(processes, info)
@@ -89,32 +90,49 @@ func ListProcesses() ([]ProcessInfo, error) {
 	return processes, nil
 }
 
-func isProtectedPID(pid uint32, name string) bool {
-	if pid == 0 || pid == 4 {
-		return true
-	}
-	lower := strings.ToLower(name)
-	if strings.Contains(lower, "pc-hub") || strings.Contains(lower, "pchub") {
-		return true
-	}
-	if pid == uint32(os.Getpid()) {
-		return true
-	}
-	return false
+// Windows stops or signs the user out when one of these ends.
+var protectedNames = map[string]bool{
+	"system": true, "registry": true, "memory compression": true, "smss.exe": true,
+	"csrss.exe": true, "wininit.exe": true, "winlogon.exe": true, "services.exe": true,
+	"lsass.exe": true, "lsaiso.exe": true, "svchost.exe": true, "fontdrvhost.exe": true,
+	"dwm.exe": true,
 }
 
-func workingSet(handle windows.Handle) uint64 {
-	psapi := windows.NewLazySystemDLL("psapi.dll")
-	proc := psapi.NewProc("GetProcessMemoryInfo")
+func isProtectedPID(pid uint32, name string) bool {
+	lower := strings.ToLower(name)
+	return pid == 0 || pid == 4 || pid == uint32(os.Getpid()) || protectedNames[lower] ||
+		strings.Contains(lower, "pc-hub") || strings.Contains(lower, "pchub")
+}
+
+func isCritical(handle windows.Handle) bool {
+	var critical int32
+	ok, _, _ := procIsProcessCritical.Call(uintptr(handle), uintptr(unsafe.Pointer(&critical)))
+	return ok != 0 && critical != 0
+}
+
+// isProtectedHandle fails closed: a process it cannot identify is protected.
+func isProtectedHandle(handle windows.Handle, pid int32) bool {
+	buffer := make([]uint16, windows.MAX_LONG_PATH)
+	size := uint32(len(buffer))
+	if err := windows.QueryFullProcessImageName(handle, 0, &buffer[0], &size); err != nil {
+		return true
+	}
+	name := filepath.Base(windows.UTF16ToString(buffer[:size]))
+	return isProtectedPID(uint32(pid), name) || isCritical(handle)
+}
+
+func processMemory(handle windows.Handle) (memoryCounters, bool) {
 	counters := memoryCounters{Size: uint32(unsafe.Sizeof(memoryCounters{}))}
-	result, _, _ := proc.Call(
+	result, _, _ := windows.NewLazySystemDLL("psapi.dll").NewProc("GetProcessMemoryInfo").Call(
 		uintptr(handle),
 		uintptr(unsafe.Pointer(&counters)),
 		uintptr(counters.Size),
 	)
-	if result == 0 {
-		return 0
-	}
+	return counters, result != 0
+}
+
+func workingSet(handle windows.Handle) uint64 {
+	counters, _ := processMemory(handle)
 	return uint64(counters.WorkingSetSize)
 }
 
@@ -128,14 +146,17 @@ func processStartTime(handle windows.Handle) int64 {
 }
 
 func TrimWorkingSet(pid int32) (uint64, uint64, error) {
-	if pid <= 0 || isProtectedPID(uint32(pid), "") {
-		return 0, 0, ErrProtectedProcess
+	if pid <= 0 {
+		return 0, 0, os.ErrInvalid
 	}
 	handle, err := windows.OpenProcess(windows.PROCESS_SET_QUOTA|windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(pid))
 	if err != nil {
 		return 0, 0, err
 	}
 	defer windows.CloseHandle(handle)
+	if isProtectedHandle(handle, pid) {
+		return 0, 0, ErrProtectedProcess
+	}
 
 	before := workingSet(handle)
 	if err := windows.SetProcessWorkingSetSizeEx(handle, ^uintptr(0), ^uintptr(0), 0); err != nil {
@@ -145,66 +166,24 @@ func TrimWorkingSet(pid int32) (uint64, uint64, error) {
 	return before, after, nil
 }
 
-func ProcessStartTime(pid int32) (int64, error) {
-	handle, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(pid))
-	if err != nil {
-		return 0, err
-	}
-	defer windows.CloseHandle(handle)
-	value := processStartTime(handle)
-	if value == 0 {
-		return 0, os.ErrInvalid
-	}
-	return value, nil
-}
-
 var ErrProtectedProcess = os.ErrPermission
 
+// KillProcess checks identity and protection through the same handle it
+// terminates, so a reused PID can never be hit.
 func KillProcess(pid int32, startTime int64) error {
-	if pid <= 0 {
+	if pid <= 0 || startTime <= 0 {
 		return os.ErrInvalid
 	}
-	actual, err := ProcessStartTime(pid)
-	if err != nil {
-		return err
-	}
-	if actual != startTime {
-		return os.ErrInvalid
-	}
-	list, err := ListProcesses()
-	if err != nil {
-		return err
-	}
-	for _, process := range list {
-		if process.PID == pid {
-			if process.Protected {
-				return ErrProtectedProcess
-			}
-		}
-	}
-	handle, err := windows.OpenProcess(windows.PROCESS_TERMINATE, false, uint32(pid))
+	handle, err := windows.OpenProcess(windows.PROCESS_TERMINATE|windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(pid))
 	if err != nil {
 		return err
 	}
 	defer windows.CloseHandle(handle)
+	if processStartTime(handle) != startTime {
+		return os.ErrInvalid
+	}
+	if isProtectedHandle(handle, pid) {
+		return ErrProtectedProcess
+	}
 	return windows.TerminateProcess(handle, 1)
-}
-
-func CPUStats() (uint64, error) {
-	return 0, nil
-}
-
-func AuditWrite(path, line string) error {
-	file, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
-	if err != nil {
-		return err
-	}
-	defer file.Close()
-	buf := make([]byte, 4)
-	binary.LittleEndian.PutUint32(buf, uint32(len(line)))
-	_, err = file.Write(buf)
-	if err == nil {
-		_, err = file.WriteString(line)
-	}
-	return err
 }

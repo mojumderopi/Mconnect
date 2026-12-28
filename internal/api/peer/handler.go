@@ -22,9 +22,12 @@ type Handler struct {
 	WhoIs    interface {
 		WhoIsRequest(*http.Request) (mesh.Identity, error)
 	}
-	Core Core
-	mu   sync.Mutex
-	rate map[string]*bucket
+	Core  Core
+	Files *Files                 // nil when this PC shares nothing
+	MACs  func() []string        // this PC's wake-up addresses
+	Wake  func(mac string) error // sends a wake-up packet on the local network
+	mu    sync.Mutex
+	rate  map[string]*bucket
 }
 
 type bucket struct {
@@ -59,7 +62,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "caller_denied")
 		return
 	}
-	if !h.allow(identity.PublicKey) {
+	// Photo grids and file lists need many small requests; everything else is rare.
+	bulk := r.URL.Path == "/peer/thumb" || r.URL.Path == "/peer/file" || r.URL.Path == "/peer/manifest"
+	if !h.allow(identity.PublicKey, bulk) {
 		writeError(w, http.StatusTooManyRequests, "rate_limited")
 		return
 	}
@@ -72,13 +77,15 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && r.URL.Path == "/peer/processes":
 		h.processes(w)
 	case r.Method == http.MethodPost && r.URL.Path == "/peer/trim":
-		h.trim(w, r, identity)
+		h.control(w, r, "trim", identity)
 	case r.Method == http.MethodPost && r.URL.Path == "/peer/kill":
-		h.kill(w, r, identity)
+		h.control(w, r, "kill", identity)
+	case r.Method == http.MethodPost && r.URL.Path == "/peer/wake":
+		h.wake(w, r)
 	case r.Method == http.MethodGet && r.URL.Path == "/peer/thumb":
-		h.notAvailable(w)
+		h.Files.ServeThumb(w, r, r.URL.Query().Get("id"))
 	case r.Method == http.MethodGet && r.URL.Path == "/peer/file":
-		h.notAvailable(w)
+		h.Files.ServeFile(w, r, r.URL.Query().Get("id"), "")
 	default:
 		writeError(w, http.StatusNotFound, "route_not_found")
 	}
@@ -92,20 +99,20 @@ func (h *Handler) checkCaller(r *http.Request) (mesh.Identity, bool) {
 	return mesh.Identity{}, false
 }
 
-func (h *Handler) allow(key string) bool {
+func (h *Handler) allow(key string, bulk bool) bool {
+	perSecond, burst := 1.0, 10.0
+	if bulk {
+		key, perSecond, burst = key+" bulk", 20, 100
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	now := time.Now()
 	b, ok := h.rate[key]
 	if !ok {
-		b = &bucket{tokens: 10, last: now}
+		b = &bucket{tokens: burst, last: now}
 		h.rate[key] = b
 	}
-	elapsed := now.Sub(b.last).Seconds()
-	b.tokens += elapsed
-	if b.tokens > 10 {
-		b.tokens = 10
-	}
+	b.tokens = min(burst, b.tokens+now.Sub(b.last).Seconds()*perSecond)
 	b.last = now
 	if b.tokens < 1 {
 		return false
@@ -115,31 +122,47 @@ func (h *Handler) allow(key string) bool {
 }
 
 func (h *Handler) status(w http.ResponseWriter) {
-	response := map[string]any{
-		"online":            true,
-		"cpu_percent":       0,
-		"ram_used_bytes":    uint64(0),
-		"ram_total_bytes":   uint64(0),
-		"last_seen_unix_ms": time.Now().UnixMilli(),
+	status, ok := ReadStatus(h.Core)
+	if !ok {
+		writeError(w, http.StatusServiceUnavailable, "core_unavailable")
+		return
 	}
-	if h.Core != nil {
-		result := h.Core.Dispatch(pipe.Request{Command: "status", Fields: map[string]any{}})
-		response["core"] = result
+	if h.MACs != nil {
+		status.MACs = h.MACs()
 	}
-	writeJSON(w, http.StatusOK, response)
+	writeJSON(w, http.StatusOK, status)
 }
 
 func (h *Handler) manifest(w http.ResponseWriter, r *http.Request) {
-	since := r.URL.Query().Get("since")
-	if len(since) > 64 {
+	since, err := strconv.ParseInt(r.URL.Query().Get("since"), 10, 64)
+	if err != nil || since < 0 {
 		writeError(w, http.StatusBadRequest, "invalid_since")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"since":   since,
-		"changed": []any{},
-		"deleted": []any{},
-	})
+	if h.Files == nil {
+		writeError(w, http.StatusNotFound, "manifest_unavailable")
+		return
+	}
+	page, err := h.Files.Index.ManifestSince(since)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "manifest_failed")
+		return
+	}
+	writeJSON(w, http.StatusOK, page)
+}
+
+func (h *Handler) wake(w http.ResponseWriter, r *http.Request) {
+	fields, err := decodeControl(r)
+	mac, _ := fields["mac"].(string)
+	if err != nil || len(fields) != 1 || mac == "" {
+		writeError(w, http.StatusBadRequest, "invalid_request")
+		return
+	}
+	if h.Wake == nil || h.Wake(mac) != nil {
+		writeError(w, http.StatusBadRequest, "wake_failed")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
 func (h *Handler) processes(w http.ResponseWriter) {
@@ -169,46 +192,23 @@ func decodeControl(r *http.Request) (map[string]any, error) {
 	return fields, nil
 }
 
-func (h *Handler) trim(w http.ResponseWriter, r *http.Request, identity mesh.Identity) {
+func (h *Handler) control(w http.ResponseWriter, r *http.Request, command string, identity mesh.Identity) {
 	if h.Core == nil {
 		writeError(w, http.StatusServiceUnavailable, "core_unavailable")
 		return
 	}
 	fields, err := decodeControl(r)
-	if err != nil {
+	if err != nil || fields == nil {
 		writeError(w, http.StatusBadRequest, "invalid_request")
 		return
 	}
-	fields["device_id"] = identity.ID
-	result := h.Core.Dispatch(pipe.Request{Command: "trim", Fields: fields})
+	fields["device_id"] = identity.ID // the audit log records the verified caller
+	result := h.Core.Dispatch(pipe.Request{Command: command, Fields: fields})
 	status := http.StatusOK
 	if !result.OK {
 		status = http.StatusForbidden
 	}
 	writeJSON(w, status, result)
-}
-
-func (h *Handler) kill(w http.ResponseWriter, r *http.Request, identity mesh.Identity) {
-	if h.Core == nil {
-		writeError(w, http.StatusServiceUnavailable, "core_unavailable")
-		return
-	}
-	fields, err := decodeControl(r)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_request")
-		return
-	}
-	fields["device_id"] = identity.ID
-	result := h.Core.Dispatch(pipe.Request{Command: "kill", Fields: fields})
-	status := http.StatusOK
-	if !result.OK {
-		status = http.StatusForbidden
-	}
-	writeJSON(w, status, result)
-}
-
-func (h *Handler) notAvailable(w http.ResponseWriter) {
-	writeError(w, http.StatusNotImplemented, "route_not_available")
 }
 
 func writeJSON(w http.ResponseWriter, status int, value any) {

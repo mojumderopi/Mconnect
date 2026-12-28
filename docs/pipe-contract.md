@@ -1,20 +1,40 @@
 # Privileged Core Pipe Contract
 
-The named-pipe server accepts one length-prefixed JSON request and one JSON
-response. It does not execute strings or programs.
+The named pipe `\\.\pipe\PC-Hub-Core` accepts one length-prefixed JSON request
+and returns one JSON response per connection. It does not execute strings or
+programs. Only SYSTEM, administrators and the `NT SERVICE\PCHubNet` account can
+connect, and the client checks that SYSTEM or administrators own the pipe.
 
-| Command | Fields | Limits |
+| Command | Fields | Result |
 |---|---|---|
-| `ping` | none | 64-byte request |
-| `status` | none | 64-byte request |
-| `list_folder` | `path`, `access_mode`, `device_id` | path 32767 bytes |
-| `open_file` | `file_id`, `access_mode`, `device_id`, `offset`, `length` | ID 128 chars; length <= 512 MiB |
-| `processes` | none | 64-byte request |
-| `trim` | `process_id`, `confirmed`, `device_id` | process_id 1..2^32-1 |
-| `kill` | `process_id`, `start_time_unix_ms`, `confirmed`, `device_id` | confirmed required; timestamps exact |
-| `set_policy` | `access_mode`, `folders`, `device_id` | max 1024 folders; 32767 bytes each |
+| `ping` | none | `"pong"` |
+| `status` | none | `cpu_percent`, `ram_used_bytes`, `ram_total_bytes`, `on_battery` |
+| `roots` | none | Final paths of the shared folders |
+| `list_folder` | `path`, `after` | `path`, up to 5000 `entries` whose names sort after `after`, `more` |
+| `changes` | none | `folders` changed since the last call (max 4096), `overflow` |
+| `open_file` | `path` | `handle`: read-only, already duplicated into the calling process |
+| `processes` | none | Process list |
+| `trim` | `process_id`, `confirmed`, `device_id` | `before`, `after` |
+| `kill` | `process_id`, `start_time_unix_ms`, `confirmed`, `device_id` | none |
 
-Time limits: 5 seconds per request, 30 seconds per open handle operation.
-Maximum response: 16 MiB. Unknown commands and fields are refused.
+Limits: request 64 KiB, response 16 MiB, path 32767 bytes, 5 seconds to send a
+request, 30 seconds to answer it. Unknown commands and fields are refused.
 
-Audit records are required for trim, kill, and policy changes.
+There is no command to change the policy. The core reads the access mode and
+folders from `config.json`, which only administrators can write, when it starts.
+
+Paths come from the index, never from an API caller. The core checks the final
+path of the handle it opened and refuses any path that differs from it.
+
+Audit records are written for trim, kill, and the policy at every start, to
+`audit\core-audit.jsonl`, which the network service cannot open.
+
+## Sign-in pipe
+
+The network service answers on `\\.\pipe\PC-Hub-SignIn` with the same framing.
+Only the owner's Windows account and administrators can connect.
+
+| Command | Result |
+|---|---|
+| `sign_in` | `url` with a one-time code, valid for one minute |
+| `state` | Tailnet state, sign-in link, this PC's key, tagged devices |

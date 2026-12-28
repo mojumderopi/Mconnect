@@ -1,13 +1,14 @@
 package pipe
 
-import "errors"
+import (
+	"encoding/json"
+	"errors"
+)
 
 const (
 	MaxRequestBytes       = 64 * 1024
 	MaxResponseBytes      = 16 * 1024 * 1024
 	MaxPathBytes          = 32767
-	MaxFileIDLength       = 128
-	MaxFolders            = 1024
 	RequestTimeoutSeconds = 5
 	OpenTimeoutSeconds    = 30
 )
@@ -28,9 +29,14 @@ type Response struct {
 	Error string `json:"error,omitempty"`
 }
 
-type KillFields struct {
-	ProcessID       int32  `json:"process_id"`
-	StartTimeUnixMS int64  `json:"start_time_unix_ms"`
-	Confirmed       bool   `json:"confirmed"`
-	DeviceID        string `json:"device_id"`
+// Decode converts the untyped Data of a decoded response into out.
+func (r Response) Decode(out any) error {
+	if !r.OK {
+		return errors.New(r.Error)
+	}
+	payload, err := json.Marshal(r.Data)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(payload, out)
 }

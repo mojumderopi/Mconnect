@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -18,6 +19,7 @@ func writeConfig(t *testing.T, text string) string {
 func validConfig() string {
 	return `{
 		"device":{"name":"Laptop","role":"controller"},
+		"owner_sid":"S-1-5-21-1-2-3-1001",
 		"listen":"127.0.0.1:8080",
 		"access_mode":"allow_selected",
 		"selected_folders":["C:\\\\Users"],
@@ -49,6 +51,7 @@ func TestLoadRejectsUnknownField(t *testing.T) {
 func TestLoadRejectsNetworkListen(t *testing.T) {
 	path := writeConfig(t, `{
 		"device":{"name":"Laptop","role":"controller"},
+		"owner_sid":"S-1-5-21-1-2-3-1001",
 		"listen":"0.0.0.0:8080",
 		"access_mode":"no_file_access",
 		"selected_folders":[] ,
@@ -59,5 +62,27 @@ func TestLoadRejectsNetworkListen(t *testing.T) {
 	}`)
 	if _, err := Load(path); err == nil {
 		t.Fatal("network listen was accepted")
+	}
+}
+
+func TestLoadRejectsBadOwnerAndPins(t *testing.T) {
+	for old, bad := range map[string]string{
+		`S-1-5-21-1-2-3-1001`:     `S-1-1-0`, // Everyone
+		`"pinned_device_keys":{}`: `"pinned_device_keys":{"pc1":"not-a-key"}`,
+		`"name":"Laptop"`:         `"name":"../Laptop"`,
+	} {
+		text := strings.Replace(validConfig(), old, bad, 1)
+		if text == validConfig() {
+			t.Fatalf("test did not change %s", old)
+		}
+		if _, err := Load(writeConfig(t, text)); err == nil {
+			t.Fatalf("accepted %s", bad)
+		}
+	}
+}
+
+func TestExampleConfigLoads(t *testing.T) {
+	if _, err := Load(filepath.Join("..", "..", "config.example.json")); err != nil {
+		t.Fatal(err)
 	}
 }

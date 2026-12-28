@@ -1,10 +1,16 @@
+//go:build windows
+
 package core
 
 import (
 	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
+
+	"golang.org/x/sys/windows"
 )
 
 type AccessMode string
@@ -15,133 +21,204 @@ const (
 	NoFileAccess  AccessMode = "no_file_access"
 )
 
+// listPageSize bounds one list_folder response well below the pipe limit.
+const listPageSize = 5000
+
 var ErrPolicyDenied = errors.New("file policy denied")
 
-var alwaysBlockedBasenames = map[string]bool{
-	".env":              true,
-	".ssh":              true,
-	"browser":           true,
-	"chrome":            true,
-	"credentials":       true,
-	"credentialmanager": true,
-	"tsnet-state":       true,
+// Blocked wherever they appear in a path, so everything below them is blocked.
+var alwaysBlockedNames = map[string]bool{
+	".aws": true, ".azure": true, ".docker": true, ".env": true, ".gnupg": true,
+	".kube": true, ".ssh": true, "1password": true, "bitwarden": true,
+	"browser": true, "chrome": true, "credentialmanager": true, "credentials": true,
+	"id_ed25519": true, "id_rsa": true, "keepass": true, "mozilla": true,
+	"opera software": true, "tsnet-state": true, "user data": true,
+	"$recycle.bin": true, "system volume information": true,
 }
 
-var alwaysBlockedSuffixes = []string{".pem", ".key", ".kdbx"}
+var alwaysBlockedSuffixes = []string{".pem", ".key", ".kdbx", ".pfx", ".p12", ".ppk"}
+
+var drivePath = regexp.MustCompile(`^[A-Za-z]:\\`)
 
 type Policy struct {
 	Mode            AccessMode
 	SelectedFolders []string
 }
 
-func (p Policy) Resolve(candidate string) (string, error) {
-	if p.Mode == NoFileAccess {
-		return "", ErrPolicyDenied
-	}
-	candidate = strings.TrimSpace(candidate)
-	if candidate == "" {
-		return "", ErrPolicyDenied
-	}
-	if strings.Contains(candidate, "::") {
-		return "", ErrPolicyDenied
-	}
-	if len(candidate) > 2 && candidate[1] == ':' && strings.Contains(candidate[2:], ":") {
-		return "", ErrPolicyDenied
-	}
-	if strings.Contains(candidate, "~") {
-		parts := strings.Split(filepath.Base(candidate), "~")
-		if len(parts) == 2 && len(parts[0]) <= 6 {
-			return "", ErrPolicyDenied
-		}
-	}
-	if strings.Contains(candidate, "\x00") {
-		return "", ErrPolicyDenied
-	}
+type Entry struct {
+	Name           string `json:"name"`
+	Dir            bool   `json:"dir,omitempty"`
+	Size           int64  `json:"size,omitempty"`
+	ModifiedUnixMS int64  `json:"modified_unix_ms,omitempty"`
+}
 
-	absolute, err := filepath.Abs(candidate)
-	if err != nil {
-		return "", ErrPolicyDenied
+type Listing struct {
+	Path    string  `json:"path"`
+	Entries []Entry `json:"entries"`
+	More    bool    `json:"more,omitempty"`
+}
+
+// Open opens candidate read-only and checks policy on the path Windows reports
+// for the open handle, so nothing can be swapped between check and use.
+func (p Policy) Open(candidate string) (*os.File, string, error) {
+	if p.Mode == NoFileAccess || !drivePath.MatchString(candidate) ||
+		strings.ContainsAny(candidate[2:], ":\x00") ||
+		slices.Contains(strings.FieldsFunc(candidate, func(r rune) bool { return r == '\\' || r == '/' }), "..") {
+		return nil, "", ErrPolicyDenied
 	}
-	resolved, err := filepath.EvalSymlinks(absolute)
+	file, err := os.Open(candidate)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return "", ErrPolicyDenied
-		}
-		return "", ErrPolicyDenied
+		return nil, "", ErrPolicyDenied
 	}
-	resolved, err = filepath.Abs(resolved)
+	final, err := finalPath(file)
+	// A final path that differs means a junction, link, short name or trailing-dot
+	// alias. The index only stores final paths, so no legitimate request differs.
+	if err != nil || !strings.EqualFold(final, filepath.Clean(candidate)) || p.checkResolved(final) != nil {
+		file.Close()
+		return nil, "", ErrPolicyDenied
+	}
+	return file, final, nil
+}
+
+func (p Policy) Resolve(candidate string) (string, error) {
+	file, final, err := p.Open(candidate)
 	if err != nil {
-		return "", ErrPolicyDenied
-	}
-	if err := p.checkResolved(resolved); err != nil {
 		return "", err
 	}
+	file.Close()
+	return final, nil
+}
 
-	info, err := os.Lstat(resolved)
+// finalPath returns the long, link-free drive path of an open handle.
+func finalPath(file *os.File) (string, error) {
+	buffer := make([]uint16, 512)
+	for {
+		n, err := windows.GetFinalPathNameByHandle(windows.Handle(file.Fd()), &buffer[0], uint32(len(buffer)), 0)
+		if err != nil {
+			return "", err
+		}
+		if int(n) < len(buffer) {
+			path := strings.TrimPrefix(windows.UTF16ToString(buffer[:n]), `\\?\`)
+			if !drivePath.MatchString(path) { // network share or device
+				return "", ErrPolicyDenied
+			}
+			return path, nil
+		}
+		buffer = make([]uint16, n+1)
+	}
+}
+
+func finalFolder(path string) (string, error) {
+	file, err := os.Open(path)
 	if err != nil {
-		return "", ErrPolicyDenied
+		return "", err
 	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return "", ErrPolicyDenied
-	}
-	return resolved, nil
+	defer file.Close()
+	return finalPath(file)
+}
+
+// Within reports whether path is folder or lies below it.
+func Within(path, folder string) bool {
+	path, folder = strings.ToLower(path), strings.ToLower(strings.TrimSuffix(folder, `\`))
+	return strings.TrimSuffix(path, `\`) == folder || strings.HasPrefix(path, folder+`\`)
 }
 
 func (p Policy) checkResolved(resolved string) error {
-	lower := strings.ToLower(filepath.Clean(resolved))
-	base := strings.ToLower(filepath.Base(lower))
-	if alwaysBlockedBasenames[base] {
-		return ErrPolicyDenied
-	}
-	for _, suffix := range alwaysBlockedSuffixes {
-		if strings.HasSuffix(base, suffix) {
+	for _, part := range strings.Split(resolved, `\`) {
+		if p.IsBlockedName(part) {
 			return ErrPolicyDenied
 		}
 	}
-	windows := strings.ToLower(os.Getenv("WINDIR"))
-	if windows != "" {
-		if lower == windows || strings.HasPrefix(lower, windows+string(filepath.Separator)) {
+	for _, name := range []string{"WINDIR", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "ProgramData"} {
+		if folder := os.Getenv(name); folder != "" && Within(resolved, folder) {
 			return ErrPolicyDenied
 		}
 	}
-	programFiles := strings.ToLower(os.Getenv("ProgramFiles"))
-	if programFiles != "" {
-		if lower == programFiles || strings.HasPrefix(lower, programFiles+string(filepath.Separator)) {
-			return ErrPolicyDenied
-		}
-	}
-	if p.Mode == AllowAll {
+	switch p.Mode {
+	case AllowAll:
 		return nil
-	}
-	if p.Mode != AllowSelected {
-		return ErrPolicyDenied
-	}
-	for _, folder := range p.SelectedFolders {
-		selected, err := filepath.Abs(folder)
-		if err != nil {
-			continue
-		}
-		selected, err = filepath.EvalSymlinks(selected)
-		if err != nil {
-			continue
-		}
-		selected = filepath.Clean(selected)
-		if lower == strings.ToLower(selected) || strings.HasPrefix(lower, strings.ToLower(selected)+string(filepath.Separator)) {
-			return nil
+	case AllowSelected:
+		for _, folder := range p.SelectedFolders {
+			if selected, err := finalFolder(folder); err == nil && Within(resolved, selected) {
+				return nil
+			}
 		}
 	}
 	return ErrPolicyDenied
 }
 
 func (p Policy) IsBlockedName(name string) bool {
-	lower := strings.ToLower(filepath.Base(name))
-	if alwaysBlockedBasenames[lower] {
+	lower := strings.ToLower(name)
+	if alwaysBlockedNames[lower] || strings.HasPrefix(lower, ".env.") {
 		return true
 	}
-	for _, suffix := range alwaysBlockedSuffixes {
-		if strings.HasSuffix(lower, suffix) {
-			return true
+	return slices.ContainsFunc(alwaysBlockedSuffixes, func(suffix string) bool {
+		return strings.HasSuffix(lower, suffix)
+	})
+}
+
+// Roots returns the final paths of the folders this policy shares.
+func (p Policy) Roots() ([]string, error) {
+	candidates := p.SelectedFolders
+	switch p.Mode {
+	case AllowAll:
+		candidates = nil
+		for drive := 'A'; drive <= 'Z'; drive++ {
+			root := string(drive) + `:\`
+			pointer, _ := windows.UTF16PtrFromString(root)
+			if kind := windows.GetDriveType(pointer); kind == windows.DRIVE_FIXED || kind == windows.DRIVE_REMOVABLE {
+				candidates = append(candidates, root)
+			}
+		}
+	case AllowSelected:
+	default:
+		candidates = nil
+	}
+	roots := []string{}
+	for _, candidate := range candidates {
+		final, err := finalFolder(candidate)
+		if err == nil && p.checkResolved(final) == nil && !slices.Contains(roots, final) {
+			roots = append(roots, final)
 		}
 	}
-	return false
+	return roots, nil
+}
+
+// List returns one page of the plain files and folders in path whose names sort
+// after the given name. Links, dot names and blocked names are left out.
+func (p Policy) List(path, after string) (Listing, error) {
+	folder, final, err := p.Open(path)
+	if err != nil {
+		return Listing{}, err
+	}
+	defer folder.Close()
+	items, err := folder.ReadDir(-1)
+	if err != nil {
+		return Listing{}, ErrPolicyDenied
+	}
+	slices.SortFunc(items, func(a, b os.DirEntry) int { return strings.Compare(a.Name(), b.Name()) })
+	listing := Listing{Path: final, Entries: []Entry{}}
+	for _, item := range items {
+		name := item.Name()
+		if name <= after || strings.HasPrefix(name, ".") || p.IsBlockedName(name) {
+			continue
+		}
+		if !item.IsDir() && !item.Type().IsRegular() {
+			continue
+		}
+		if len(listing.Entries) == listPageSize {
+			listing.More = true
+			break
+		}
+		entry := Entry{Name: name, Dir: item.IsDir()}
+		if !entry.Dir {
+			info, err := item.Info()
+			if err != nil {
+				continue
+			}
+			entry.Size, entry.ModifiedUnixMS = info.Size(), info.ModTime().UnixMilli()
+		}
+		listing.Entries = append(listing.Entries, entry)
+	}
+	return listing, nil
 }

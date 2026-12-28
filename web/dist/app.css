@@ -5,6 +5,8 @@
   color: #f9fafb;
 }
 
+*, ::before, ::after { box-sizing: border-box; }
+
 body {
   margin: 0;
   min-width: 320px;
@@ -195,16 +197,94 @@ td { max-width: 18rem; overflow-wrap: anywhere; }
   font-size: .75rem;
 }
 
-#search-result {
+.result {
   min-height: 1.5rem;
   color: #bfdbfe;
   margin-top: .75rem;
 }
 
-#process-result {
-  min-height: 1.5rem;
-  color: #bfdbfe;
+.settings .result { grid-column: 1 / -1; margin: 0; }
+
+button:disabled { cursor: default; opacity: .5; }
+
+td button { margin: .15rem .3rem .15rem 0; }
+
+.last-seen {
+  margin-top: .5rem;
+  color: #d1d5db;
+  font-size: .85rem;
+}
+
+.device-card button { margin-top: .75rem; }
+
+.photo-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  gap: .75rem;
   margin-top: .75rem;
+}
+
+.photo {
+  display: flex;
+  flex-direction: column;
+  gap: .4rem;
+  padding: .4rem;
+  text-align: left;
+  font-size: .8rem;
+}
+
+.photo img, .photo .placeholder {
+  width: 100%;
+  aspect-ratio: 1;
+  object-fit: cover;
+  border-radius: 6px;
+  background: #374151;
+}
+
+.photo .placeholder {
+  display: grid;
+  place-items: center;
+  color: #d1d5db;
+  text-transform: uppercase;
+}
+
+.photo .name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pager {
+  display: flex;
+  gap: .75rem;
+  margin-top: .75rem;
+}
+
+dialog {
+  width: min(90vw, 64rem);
+  max-height: 90vh;
+  border: 1px solid #4b5563;
+  border-radius: 14px;
+  background: #1f2937;
+  color: #f9fafb;
+}
+
+dialog::backdrop { background: rgb(0 0 0 / .7); }
+
+dialog h2 { overflow-wrap: anywhere; }
+
+dialog img {
+  display: block;
+  max-width: 100%;
+  max-height: 75vh;
+  margin: 1rem auto 0;
+}
+
+dialog pre {
+  max-height: 75vh;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 @media (max-width: 760px) {

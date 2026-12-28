@@ -25,7 +25,3 @@ tsnet-state/
 .vscode/
 .idea/
 *.swp
-*** Add File: go.mod
-module github.com/pc-hub/pc-hub
-
-go 1.27.0

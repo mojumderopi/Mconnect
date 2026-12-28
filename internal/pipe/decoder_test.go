@@ -23,6 +23,12 @@ func TestDecodeFrameRejectsUnknownField(t *testing.T) {
 	}
 }
 
+func TestDecodeFrameRefusesPolicyChange(t *testing.T) {
+	if _, err := DecodeFrame([]byte(`{"command":"set_policy","fields":{"access_mode":"allow_all"}}`)); err != ErrUnknownCommand {
+		t.Fatalf("got %v, want unknown command", err)
+	}
+}
+
 func FuzzDecodeFrame(f *testing.F) {
 	f.Add([]byte(`{"command":"ping","fields":{}}`))
 	f.Add([]byte(`{`))

@@ -3,57 +3,38 @@
 package core
 
 import (
-	"os"
+	"context"
 	"path/filepath"
-	"time"
 
-	"golang.org/x/sys/windows/svc"
+	"github.com/pc-hub/pc-hub/internal/config"
+	"github.com/pc-hub/pc-hub/internal/logx"
 )
 
-type serviceHandler struct {
-	server *PipeServer
+// PolicyFrom returns the file policy an administrator stored in the configuration.
+func PolicyFrom(cfg config.Config) Policy {
+	return Policy{Mode: AccessMode(cfg.AccessMode), SelectedFolders: cfg.SelectedFolders}
 }
 
-func (h *serviceHandler) Execute(_ []string, requests <-chan svc.ChangeRequest, changes chan<- svc.Status) (bool, uint32) {
-	const accepted = svc.AcceptStop | svc.AcceptShutdown
-	changes <- svc.Status{State: svc.Running, Accepts: accepted}
+// Run serves the privileged pipe until ctx ends.
+func Run(ctx context.Context, cfg config.Config) error {
+	audit, err := logx.Open(filepath.Join(cfg.DataDir, "audit", "core-audit.jsonl"), cfg.Log.MaxBytes, cfg.Log.MaxFiles)
+	if err != nil {
+		return err
+	}
+	defer audit.Close()
+	policy := PolicyFrom(cfg)
+	server := &Server{Policy: &policy, Audit: audit}
+	server.writeAudit(map[string]any{"action": "policy", "access_mode": policy.Mode, "folders": policy.SelectedFolders})
+	server.Watch()
 
-	for request := range requests {
-		switch request.Cmd {
-		case svc.Interrogate:
-			changes <- svc.Status{State: svc.Running, Accepts: accepted}
-		case svc.Stop, svc.Shutdown:
-			if h.server != nil {
-				_ = h.server.Listener.Close()
-			}
-			changes <- svc.Status{State: svc.StopPending, Accepts: 0, WaitHint: 5000}
-			return false, 0
-		}
-	}
-	return false, 0
-}
-
-func RunCoreService() error {
-	programData := os.Getenv("ProgramData")
-	if programData == "" {
-		programData = `C:\ProgramData`
-	}
-	auditPath := filepath.Join(programData, "PCHub", "logs", "core-audit.jsonl")
-	server := &Server{
-		Policy:    &Policy{Mode: NoFileAccess},
-		AuditPath: auditPath,
-	}
 	pipeServer, err := ListenPipe(server)
 	if err != nil {
 		return err
 	}
-	go func() {
-		for {
-			if err := pipeServer.Serve(); err != nil {
-				time.Sleep(time.Second)
-			}
-		}
-	}()
-
-	return svc.Run("PCHubCore", &serviceHandler{server: pipeServer})
+	stop := context.AfterFunc(ctx, func() { pipeServer.Listener.Close() })
+	defer stop()
+	if err := pipeServer.Serve(); ctx.Err() == nil {
+		return err
+	}
+	return nil
 }

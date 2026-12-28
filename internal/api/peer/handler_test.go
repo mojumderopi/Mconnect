@@ -20,6 +20,8 @@ type testCore struct{}
 
 func (testCore) Dispatch(request pipe.Request) pipe.Response {
 	switch request.Command {
+	case "status":
+		return pipe.Response{OK: true, Data: map[string]any{"cpu_percent": 5, "ram_used_bytes": 1, "ram_total_bytes": 2}}
 	case "processes":
 		return pipe.Response{OK: true, Data: []any{}}
 	case "trim":

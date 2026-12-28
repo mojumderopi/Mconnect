@@ -1,35 +1,33 @@
 package security
 
 import (
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
-	"errors"
 	"net/http"
-	"os/user"
-	"strings"
 	"sync"
+	"time"
 )
 
-var ErrLocalDenied = errors.New("local request denied")
+const (
+	signInLifetime  = time.Minute
+	maxPendingCodes = 16
+	cookieName      = "pc_hub_session"
+)
 
+// LocalGuard protects the dashboard. Its secrets change on every run.
 type LocalGuard struct {
 	AllowedHost   string
 	AllowedOrigin string
 	SessionCookie string
 	Token         string
-	Owner         string
 	mu            sync.Mutex
-	sessionIssued bool
+	codes         map[string]time.Time
 }
 
-func NewLocalGuard(owner string) (*LocalGuard, error) {
-	if strings.TrimSpace(owner) == "" {
-		current, err := user.Current()
-		if err != nil {
-			return nil, err
-		}
-		owner = current.Username
-	}
+func NewLocalGuard() (*LocalGuard, error) {
 	token, err := randomSecret(32)
 	if err != nil {
 		return nil, err
@@ -43,7 +41,7 @@ func NewLocalGuard(owner string) (*LocalGuard, error) {
 		AllowedOrigin: "http://127.0.0.1:8080",
 		SessionCookie: cookie,
 		Token:         token,
-		Owner:         owner,
+		codes:         make(map[string]time.Time),
 	}, nil
 }
 
@@ -53,6 +51,10 @@ func randomSecret(size int) (string, error) {
 		return "", err
 	}
 	return base64.RawURLEncoding.EncodeToString(data), nil
+}
+
+func same(a, b string) bool {
+	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
 }
 
 func (g *LocalGuard) CheckHost(r *http.Request) bool {
@@ -65,46 +67,65 @@ func (g *LocalGuard) CheckOrigin(r *http.Request) bool {
 }
 
 func (g *LocalGuard) CheckAPI(r *http.Request) bool {
-	if !g.CheckHost(r) {
-		return false
-	}
-	origin := r.Header.Get("Origin")
-	if origin != "" && origin != g.AllowedOrigin {
-		return false
-	}
-	if r.Header.Get("X-PC-Hub-Token") != g.Token {
-		return false
-	}
-	cookie, err := r.Cookie("pc_hub_session")
-	if err != nil || cookie.Value != g.SessionCookie {
-		return false
-	}
-	return true
+	return g.CheckHost(r) && g.CheckOrigin(r) && g.hasCookie(r) && same(r.Header.Get("X-PC-Hub-Token"), g.Token)
+}
+
+func (g *LocalGuard) hasCookie(r *http.Request) bool {
+	cookie, err := r.Cookie(cookieName)
+	return err == nil && same(cookie.Value, g.SessionCookie)
 }
 
 func (g *LocalGuard) SessionCookieHeader() *http.Cookie {
 	return &http.Cookie{
-		Name:     "pc_hub_session",
+		Name:     cookieName,
 		Value:    g.SessionCookie,
 		Path:     "/",
 		HttpOnly: true,
-		Secure:   false,
 		SameSite: http.SameSiteStrictMode,
 	}
 }
 
-func (g *LocalGuard) IssueSession(w http.ResponseWriter) (string, bool) {
+// NewSignInCode returns a one-time code. It is handed out only through the
+// sign-in pipe, which Windows opens for the owning user alone.
+func (g *LocalGuard) NewSignInCode() (string, error) {
+	code, err := randomSecret(32)
+	if err != nil {
+		return "", err
+	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.sessionIssued {
+	now := time.Now()
+	for old, expires := range g.codes {
+		if now.After(expires) || len(g.codes) >= maxPendingCodes {
+			delete(g.codes, old)
+		}
+	}
+	g.codes[code] = now.Add(signInLifetime)
+	return code, nil
+}
+
+// SignIn exchanges a one-time code for the session cookie and request token.
+func (g *LocalGuard) SignIn(w http.ResponseWriter, code string) (string, bool) {
+	g.mu.Lock()
+	expires, ok := g.codes[code]
+	delete(g.codes, code)
+	g.mu.Unlock()
+	if !ok || time.Now().After(expires) {
 		return "", false
 	}
-	g.sessionIssued = true
 	http.SetCookie(w, g.SessionCookieHeader())
 	return g.Token, true
 }
 
-func (g *LocalGuard) HasSession(r *http.Request) bool {
-	cookie, err := r.Cookie("pc_hub_session")
-	return err == nil && cookie.Value == g.SessionCookie
+// DownloadTicket lets the browser's own downloader, which cannot send the token
+// header, fetch exactly one file during this run.
+func (g *LocalGuard) DownloadTicket(device, id string) string {
+	mac := hmac.New(sha256.New, []byte(g.Token))
+	mac.Write([]byte(device + "\x00" + id))
+	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+}
+
+func (g *LocalGuard) CheckTicket(r *http.Request, device, id string) bool {
+	return g.CheckHost(r) && g.CheckOrigin(r) && g.hasCookie(r) &&
+		same(r.URL.Query().Get("ticket"), g.DownloadTicket(device, id))
 }

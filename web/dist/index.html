@@ -12,7 +12,7 @@
     <header class="topbar">
       <div>
         <p class="eyebrow">PC Hub</p>
-        <h1>Memory overview</h1>
+        <h1>Your PCs</h1>
       </div>
       <button id="refresh-button" type="button" class="secondary">Refresh</button>
     </header>
@@ -24,7 +24,7 @@
       <div class="panel-header">
         <div>
           <p class="eyebrow">Files</p>
-          <h2 id="search-heading">Search manifests</h2>
+          <h2 id="search-heading">Search files</h2>
         </div>
       </div>
       <form id="search-form" class="search-form">
@@ -42,12 +42,31 @@
         </label>
         <button type="submit">Search</button>
       </form>
-      <div id="search-result" role="status"></div>
+      <div id="search-result" class="result" role="status"></div>
       <div class="table-wrap">
         <table>
-          <thead><tr><th>File</th><th>Device</th><th>Type</th><th>Size</th></tr></thead>
+          <thead><tr><th>File</th><th>Device</th><th>Type</th><th>Size</th><th>Actions</th></tr></thead>
           <tbody id="search-body"></tbody>
         </table>
+      </div>
+    </section>
+
+    <section class="panel" aria-labelledby="photo-heading">
+      <div class="panel-header">
+        <div>
+          <p class="eyebrow">Photos and videos</p>
+          <h2 id="photo-heading">Newest first</h2>
+        </div>
+        <label class="device-select">
+          <span>Device</span>
+          <select id="photo-device"><option value="">All devices</option></select>
+        </label>
+      </div>
+      <div id="photo-result" class="result" role="status"></div>
+      <div id="photo-grid" class="photo-grid"></div>
+      <div class="pager">
+        <button id="photo-previous" type="button" disabled>Newer</button>
+        <button id="photo-next" type="button" disabled>Older</button>
       </div>
     </section>
 
@@ -62,7 +81,7 @@
           <select id="device-select" aria-label="Device"></select>
         </label>
       </div>
-      <div id="process-result" role="status"></div>
+      <div id="process-result" class="result" role="status"></div>
       <div class="table-wrap">
         <table>
           <thead>
@@ -80,7 +99,7 @@
       </div>
       <label class="toggle">
         <input id="auto-trim" type="checkbox">
-        <span>Enable automatic trim</span>
+        <span>Trim this PC automatically</span>
       </label>
       <label class="threshold">
         <span>Memory threshold</span>
@@ -88,8 +107,16 @@
         <output id="threshold-output">85%</output>
       </label>
       <button id="save-settings" type="button">Save settings</button>
+      <div id="settings-result" class="result" role="status"></div>
     </section>
   </main>
+  <dialog id="preview" aria-labelledby="preview-title">
+    <div class="panel-header">
+      <h2 id="preview-title"></h2>
+      <button id="preview-close" type="button">Close</button>
+    </div>
+    <div id="preview-body"></div>
+  </dialog>
   <script src="/assets/app.js"></script>
 </body>
 </html>

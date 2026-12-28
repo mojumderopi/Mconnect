@@ -2,12 +2,13 @@ package store
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 
 	_ "modernc.org/sqlite"
 )
 
-const schemaVersion = 2
+const schemaVersion = 3
 
 func Open(path string) (*sql.DB, error) {
 	db, err := sql.Open("sqlite", path)
@@ -15,7 +16,7 @@ func Open(path string) (*sql.DB, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	if _, err := db.Exec("PRAGMA foreign_keys = ON"); err != nil {
+	if _, err := db.Exec("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000"); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -95,6 +96,9 @@ func migrate(db *sql.DB) error {
 			return err
 		}
 	}
+	if err := migrateChangeLog(tx); err != nil {
+		return fmt.Errorf("apply change log migration: %w", err)
+	}
 	if _, err := tx.Exec(
 		`INSERT OR IGNORE INTO schema_migrations(version, applied_at_unix_ms)
 		 VALUES (?, CAST(strftime('%s','now') AS INTEGER) * 1000)`,
@@ -103,6 +107,65 @@ func migrate(db *sql.DB) error {
 		return err
 	}
 	return tx.Commit()
+}
+
+// migrateChangeLog adds version 3: folder tracking, settings, and a change log
+// that numbers every change to this PC's own files. Paired PCs ask for changes
+// after the last number they stored. An empty public key marks this PC.
+func migrateChangeLog(tx *sql.Tx) error {
+	var version int
+	if err := tx.QueryRow(`SELECT COALESCE(MAX(version), 0) FROM schema_migrations`).Scan(&version); err != nil {
+		return err
+	}
+	if version >= 3 {
+		return nil
+	}
+	const record = `
+		DELETE FROM file_changes WHERE file_id = %[1]s.id;
+		INSERT INTO file_changes(file_id, device_id, deleted) VALUES (%[1]s.id, %[1]s.device_id, %[2]d);`
+	const local = `(SELECT public_key FROM devices WHERE id = %s.device_id) = ''`
+	for _, statement := range []string{
+		`ALTER TABLE files ADD COLUMN folder TEXT NOT NULL DEFAULT ''`,
+		`CREATE INDEX files_folder ON files(device_id, folder)`,
+		`CREATE INDEX files_modified ON files(modified_unix_ms)`,
+		`CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
+		`CREATE TABLE file_changes (
+			seq INTEGER PRIMARY KEY AUTOINCREMENT,
+			file_id TEXT NOT NULL UNIQUE,
+			device_id TEXT NOT NULL,
+			deleted INTEGER NOT NULL CHECK(deleted IN (0,1))
+		)`,
+		`INSERT INTO file_changes(file_id, device_id, deleted)
+			SELECT id, device_id, 0 FROM files
+			WHERE device_id IN (SELECT id FROM devices WHERE public_key = '')`,
+		`CREATE TRIGGER files_inserted AFTER INSERT ON files WHEN ` + fmt.Sprintf(local, "NEW") +
+			` BEGIN ` + fmt.Sprintf(record, "NEW", 0) + ` END`,
+		`CREATE TRIGGER files_updated AFTER UPDATE ON files WHEN ` + fmt.Sprintf(local, "NEW") +
+			` BEGIN ` + fmt.Sprintf(record, "NEW", 0) + ` END`,
+		`CREATE TRIGGER files_deleted AFTER DELETE ON files WHEN ` + fmt.Sprintf(local, "OLD") +
+			` BEGIN ` + fmt.Sprintf(record, "OLD", 1) + ` END`,
+	} {
+		if _, err := tx.Exec(statement); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Setting returns a stored value, or "" when it was never set.
+func Setting(db *sql.DB, key string) (string, error) {
+	var value string
+	err := db.QueryRow(`SELECT value FROM settings WHERE key=?`, key).Scan(&value)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return value, err
+}
+
+func SetSetting(db *sql.DB, key, value string) error {
+	_, err := db.Exec(`INSERT INTO settings(key,value) VALUES(?,?)
+		ON CONFLICT(key) DO UPDATE SET value=excluded.value`, key, value)
+	return err
 }
 
 func SchemaVersion(db *sql.DB) (int, error) {

@@ -10,26 +10,17 @@ import (
 	"strings"
 )
 
-var allowedCommands = map[string]bool{
-	"ping":        true,
-	"status":      true,
-	"list_folder": true,
-	"open_file":   true,
-	"processes":   true,
-	"trim":        true,
-	"kill":        true,
-	"set_policy":  true,
-}
-
+// allowedFields is the whole command allowlist: a command not listed is refused.
 var allowedFields = map[string]map[string]bool{
 	"ping":        {},
 	"status":      {},
-	"list_folder": {"path": true, "access_mode": true, "device_id": true},
-	"open_file":   {"file_id": true, "access_mode": true, "device_id": true, "offset": true, "length": true},
+	"roots":       {},
+	"changes":     {},
+	"list_folder": {"path": true, "after": true},
+	"open_file":   {"path": true},
 	"processes":   {},
 	"trim":        {"process_id": true, "confirmed": true, "device_id": true},
 	"kill":        {"process_id": true, "start_time_unix_ms": true, "confirmed": true, "device_id": true},
-	"set_policy":  {"access_mode": true, "folders": true, "device_id": true},
 }
 
 func DecodeFrame(frame []byte) (Request, error) {
@@ -47,27 +38,28 @@ func DecodeFrame(frame []byte) (Request, error) {
 		return Request{}, ErrInvalidRequest
 	}
 	request.Command = strings.TrimSpace(request.Command)
-	if !allowedCommands[request.Command] {
+	fields, known := allowedFields[request.Command]
+	if !known {
 		return Request{}, ErrUnknownCommand
 	}
 	if request.Fields == nil {
 		request.Fields = map[string]any{}
 	}
 	for field := range request.Fields {
-		if !allowedFields[request.Command][field] {
+		if !fields[field] {
 			return Request{}, ErrInvalidRequest
 		}
 	}
 	return request, nil
 }
 
-func ReadFrame(reader io.Reader) ([]byte, error) {
+func ReadFrame(reader io.Reader, max uint32) ([]byte, error) {
 	var header [4]byte
 	if _, err := io.ReadFull(reader, header[:]); err != nil {
 		return nil, err
 	}
 	size := binary.LittleEndian.Uint32(header[:])
-	if size == 0 || size > MaxRequestBytes {
+	if size == 0 || size > max {
 		return nil, errors.New("invalid frame size")
 	}
 	frame := make([]byte, int(size))

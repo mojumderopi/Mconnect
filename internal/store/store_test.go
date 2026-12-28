@@ -21,7 +21,7 @@ func TestMigrateEmptyDatabase(t *testing.T) {
 		t.Fatalf("schema version = %d, want %d", version, schemaVersion)
 	}
 
-	for _, table := range []string{"devices", "files", "thumbnails", "scan_log"} {
+	for _, table := range []string{"devices", "files", "thumbnails", "scan_log", "file_changes", "settings"} {
 		var count int
 		if err := db.QueryRow(
 			`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?`,

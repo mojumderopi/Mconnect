@@ -4,6 +4,32 @@ Date: 28 December 2026
 
 Review scope: current repository state after Phase 6.
 
+## Status
+
+All eight findings below are fixed as of 29 December 2026.
+
+| # | Fix | Test |
+|---|---|---|
+| 1 | A controller accepts no peer calls and opens no tailnet port; a peer accepts only its pinned, tagged controller | `mesh: TestOnlyPinnedTaggedControllerMayCallPeer` |
+| 2 | One-time code handed out over a pipe that Windows opens only for the owner and administrators | `local: TestLocalHandlerSessionAndDevices`, `security: TestSignInCodeWorksOnce` |
+| 3 | The core duplicates a real read-only handle into the network service | `core: TestPipeHandsOverReadOnlyHandle` |
+| 4 | Identity, protection and termination use one handle | `core: TestKillChecksStartTimeAndProtection` |
+| 5 | `set_policy` removed; policy comes from administrator-only `config.json` | `pipe: TestDecodeFrameRefusesPolicyChange` |
+| 6 | A PC is online only after it answers; last contact is stored | `peer: TestRegistrySyncsAndReportsRealReachability` |
+| 7 | Change log with resumable cursors and database generations | `index: TestManifestSync` |
+| 8 | `LIKE ? ESCAPE '\'` | `index: TestSearchTreatsWildcardsLiterally` |
+
+Also found and fixed while doing this work:
+
+- Junctions inside a shared folder escaped the file policy, and files below
+  `.ssh` or a browser profile were allowed (`core: TestPolicyEscapes`,
+  `TestPolicyBlocksBelowBlockedFolders`).
+- Forwarded peer responses were cancelled before their body was read, and trim
+  and kill requests could be sent twice (`peer: TestOnlyReadsAreRetried`).
+- Core responses above 64 KiB were dropped.
+- The automatic trim setting was never used, and inline styles broke the page's
+  own content security policy.
+
 ## High-confidence bugs
 
 ### 1. Peer devices can control a controller

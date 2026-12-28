@@ -7,17 +7,41 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
+	"regexp"
 )
 
 var ErrInvalidConfig = errors.New("invalid configuration")
 
+// DeviceName is the format of every device ID, because names appear in routes.
+var DeviceName = regexp.MustCompile(`^[A-Za-z0-9._-]{1,63}$`)
+
+var (
+	ownerSID = regexp.MustCompile(`^S-1-(5-21|12-1)(-[0-9]{1,10}){4}$`)
+	nodeKey  = regexp.MustCompile(`^nodekey:[0-9a-f]{64}$`)
+)
+
+// DefaultDataDir is the machine-wide folder created by setup.
+func DefaultDataDir() string {
+	programData := os.Getenv("ProgramData")
+	if programData == "" {
+		programData = `C:\ProgramData`
+	}
+	return filepath.Join(programData, "PCHub")
+}
+
+// DefaultPath is where both services read their configuration.
+func DefaultPath() string { return filepath.Join(DefaultDataDir(), "config.json") }
+
 type Config struct {
 	Device          Device        `json:"device"`
+	OwnerSID        string        `json:"owner_sid"`
 	Listen          string        `json:"listen"`
 	AccessMode      string        `json:"access_mode"`
 	SelectedFolders []string      `json:"selected_folders"`
 	Tailnet         Tailnet       `json:"tailnet"`
 	AutomaticTrim   AutomaticTrim `json:"automatic_trim"`
+	KeepAwake       bool          `json:"keep_awake"`
 	DataDir         string        `json:"data_dir"`
 	Log             Log           `json:"log"`
 }
@@ -76,8 +100,11 @@ func ensureNoTrailingJSON(decoder *json.Decoder) error {
 }
 
 func (c Config) Validate() error {
-	if c.Device.Name == "" || len(c.Device.Name) > 128 {
-		return errors.New("device.name must contain 1-128 characters")
+	if !DeviceName.MatchString(c.Device.Name) {
+		return errors.New("device.name must be 1-63 letters, digits, dots, dashes or underscores")
+	}
+	if !ownerSID.MatchString(c.OwnerSID) {
+		return errors.New("owner_sid must be the SID of a Windows user")
 	}
 	if c.Device.Role != "controller" && c.Device.Role != "peer" {
 		return errors.New("device.role must be controller or peer")
@@ -109,6 +136,11 @@ func (c Config) Validate() error {
 	}
 	if c.Tailnet.PinnedDeviceKeys == nil {
 		return errors.New("pinned_device_keys is required")
+	}
+	for name, key := range c.Tailnet.PinnedDeviceKeys {
+		if !DeviceName.MatchString(name) || name == c.Device.Name || !nodeKey.MatchString(key) {
+			return errors.New("pinned_device_keys must map other device names to node keys")
+		}
 	}
 	if c.AutomaticTrim.ThresholdPercent < 50 || c.AutomaticTrim.ThresholdPercent > 100 {
 		if c.AutomaticTrim.Enabled {

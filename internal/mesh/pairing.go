@@ -6,13 +6,14 @@ import (
 	"net"
 	"net/http"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
 	"tailscale.com/client/local"
-	"tailscale.com/ipn/ipnstate"
 )
+
+// Tag must be on every PC Hub node in the tailnet policy.
+const Tag = "tag:pchub"
 
 var ErrCallerDenied = errors.New("caller denied")
 
@@ -62,12 +63,6 @@ func (s *PairingStore) Remove(publicKey string) {
 	delete(s.devices, publicKey)
 }
 
-func (s *PairingStore) LocalRole() string {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.localRole
-}
-
 type Identity struct {
 	ID        string
 	Name      string
@@ -107,23 +102,17 @@ func (s *PairingStore) Check(remoteAddress string, localClient *local.Client) (I
 	if err != nil || who == nil || who.Node == nil {
 		return Identity{}, ErrCallerDenied
 	}
-	publicKey := who.Node.Key.String()
-	tagged := slices.Contains(who.Node.Tags, "tag:pchub")
-	if !tagged {
-		return Identity{}, ErrCallerDenied
-	}
+	return s.authorize(who.Node.Key.String(), who.Node.Tags)
+}
 
+// authorize admits only the tagged, pinned controller, and only on a peer. The
+// controller accepts no calls at all: PC1 and PC2 can never control the Laptop.
+func (s *PairingStore) authorize(publicKey string, tags []string) (Identity, error) {
 	s.mu.RLock()
 	device, ok := s.devices[publicKey]
+	localRole := s.localRole
 	s.mu.RUnlock()
-	if !ok || device.Blocked {
-		return Identity{}, ErrCallerDenied
-	}
-
-	if s.localRole == "peer" && device.Role != "controller" {
-		return Identity{}, ErrCallerDenied
-	}
-	if strings.TrimSpace(device.Name) == "" {
+	if !ok || device.Blocked || !slices.Contains(tags, Tag) || localRole != "peer" || device.Role != "controller" {
 		return Identity{}, ErrCallerDenied
 	}
 	return Identity{
@@ -133,8 +122,4 @@ func (s *PairingStore) Check(remoteAddress string, localClient *local.Client) (I
 		PublicKey: publicKey,
 		Tagged:    true,
 	}, nil
-}
-
-func StatusOnline(status *ipnstate.Status) bool {
-	return status != nil && status.BackendState == "Running"
 }
