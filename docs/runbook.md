@@ -46,12 +46,15 @@ because there are no automatic updates. Keep the hash separate from the file.
 
 2. Run `.\pc-hub.exe setup` as the Windows user who will use the dashboard, and
    approve the administrator prompt. The Laptop is `controller`; PC1 and PC2 are
-   `peer`.
+   `peer`. A build without a trusted signature is accepted only after you type
+   `UNSIGNED`; do that only when the hash matches.
 3. Open the printed link and sign the PC in to your tailnet.
 4. When all PCs are installed, run `pc-hub pair` on each one and compare the full
    keys. On PC1 and PC2 pair **only** the Laptop. On the Laptop pair PC1 and PC2.
 
 Run `pc-hub setup` again to change the access mode, folders or keep-awake.
+Changing the role ends all pairings of that PC. A shared folder that is moved or
+replaced by a link stops being shared until you choose it again.
 `pc-hub.exe` is in `C:\Program Files\PCHub`.
 
 Wake-on-LAN also has to be on in the BIOS and in the network card's power
@@ -115,6 +118,8 @@ Tick each item on the real PCs before you rely on a release.
 - [ ] Another Windows user on the Laptop cannot open the dashboard, read
       `C:\ProgramData\PCHub`, or replace `C:\Program Files\PCHub\pc-hub.exe`.
 - [ ] Files in `.ssh`, browser profiles and unshared folders never show in search.
+- [ ] `sc.exe qprivs PCHubNet` lists only `SeChangeNotifyPrivilege`.
+- [ ] A real iPhone photo (HEIC) and a phone video show thumbnails, the right way up.
 - [ ] `lsass.exe` and `pc-hub.exe` have no End button.
 - [ ] A folder of damaged images shows placeholders and both services keep running.
 - [ ] Ending each service in Task Manager brings it back within a minute.

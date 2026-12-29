@@ -211,7 +211,7 @@ func (i *Indexer) syncFolder(folder string, full bool) (int, []string, error) {
 		}
 	}
 	for id := range stored {
-		if _, err := tx.Exec(`DELETE FROM files WHERE id=?`, id); err != nil {
+		if _, err := tx.Exec(`DELETE FROM files WHERE device_id=? AND id=?`, i.DeviceID, id); err != nil {
 			return 0, nil, err
 		}
 	}
@@ -233,15 +233,14 @@ func (i *Indexer) upsert(db execer, record Record) error {
 	_, err := db.Exec(
 		`INSERT INTO files(id,device_id,relative_path,absolute_path,folder,name,size_bytes,modified_unix_ms,file_type)
 		 VALUES(?,?,?,?,?,?,?,?,?)
-		 ON CONFLICT(id) DO UPDATE SET
+		 ON CONFLICT(device_id,id) DO UPDATE SET
 		 relative_path=excluded.relative_path,
 		 absolute_path=excluded.absolute_path,
 		 folder=excluded.folder,
 		 name=excluded.name,
 		 size_bytes=excluded.size_bytes,
 		 modified_unix_ms=excluded.modified_unix_ms,
-		 file_type=excluded.file_type
-		 WHERE files.device_id=excluded.device_id`,
+		 file_type=excluded.file_type`,
 		record.ID, i.DeviceID, record.Path, record.Path, filepath.Dir(record.Path), record.Name,
 		record.SizeBytes, record.ModifiedUnixMS, record.FileType,
 	)

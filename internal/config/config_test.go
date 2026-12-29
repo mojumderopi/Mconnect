@@ -86,3 +86,19 @@ func TestExampleConfigLoads(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestPeerHasOneController(t *testing.T) {
+	cfg, err := Load(writeConfig(t, validConfig()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Device.Role = "peer"
+	cfg.Tailnet.PinnedDeviceKeys["one"] = "nodekey:" + strings.Repeat("a", 64)
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Tailnet.PinnedDeviceKeys["two"] = "nodekey:" + strings.Repeat("b", 64)
+	if cfg.Validate() == nil {
+		t.Fatal("a peer with two controllers was accepted")
+	}
+}

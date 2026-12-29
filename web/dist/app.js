@@ -4,7 +4,8 @@ const photoPageSize = 48;
 const shortProcessList = 10;
 const moduleChips = 16;
 const highMemoryPercent = 85;
-const thumbnailTypes = new Set(["jpg", "jpeg", "png", "gif", "webp"]);
+const imageTypes = new Set(["jpg", "jpeg", "png", "gif", "webp"]);
+const thumbnailTypes = new Set([...imageTypes, "heic", "heif", "mp4", "mov", "mkv"]);
 const textTypes = new Set(["txt", "md", "log", "csv", "json", "ini", "yaml", "yml"]);
 const $ = (id) => document.getElementById(id);
 
@@ -242,7 +243,7 @@ async function preview(record) {
   if (!$("preview").open) $("preview").showModal();
 }
 
-const canPreview = (record) => thumbnailTypes.has(record.file_type) || textTypes.has(record.file_type);
+const canPreview = (record) => imageTypes.has(record.file_type) || textTypes.has(record.file_type);
 
 function searchRow(record) {
   const result = $("search-result");
@@ -275,13 +276,15 @@ async function runSearch() {
 
 function photoTile(record) {
   const placeholder = element("span", { className: "placeholder", textContent: safeText(record.file_type) });
-  const viewable = thumbnailTypes.has(record.file_type);
+  const viewable = imageTypes.has(record.file_type);
   const tile = button("", () => report($("photo-result"), () => {
     if (record.offline) return `${deviceName(record.device_id)} is offline`;
     return viewable ? preview(record) : download(record);
   }), "photo");
   tile.title = `${safeText(record.name)} on ${deviceName(record.device_id)}${viewable ? "" : " (download)"}`;
   tile.append(placeholder, pcLabel(record.device_id, record.offline), element("span", { className: "name", textContent: safeText(record.name) }));
+  // These download instead of opening, so their picture says what they are.
+  if (!viewable && thumbnailTypes.has(record.file_type)) tile.append(element("span", { className: "kind", textContent: safeText(record.file_type) }));
   return { record, tile, placeholder };
 }
 

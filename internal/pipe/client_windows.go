@@ -23,6 +23,7 @@ var (
 
 type Client struct {
 	Name    string // empty means CorePipeName
+	Owner   string // SID that must own a named pipe; the core pipe is always checked
 	Timeout time.Duration
 }
 
@@ -80,7 +81,7 @@ func (c *Client) roundTrip(request Request) (Response, error) {
 		return Response{}, ErrCoreUnavailable
 	}
 	defer connection.Close()
-	if c.Name == "" && !ownedBySystem(connection) {
+	if (c.Name == "" || c.Owner != "") && !ownedBy(connection, c.Owner) {
 		return Response{}, ErrCoreUnavailable
 	}
 	if err := connection.SetDeadline(time.Now().Add(timeout)); err != nil {
@@ -103,9 +104,9 @@ func (c *Client) roundTrip(request Request) (Response, error) {
 	return response, nil
 }
 
-// ownedBySystem rejects a pipe that an ordinary user created under the core's
-// name while the core was not running.
-func ownedBySystem(connection net.Conn) bool {
+// ownedBy rejects a pipe that another user created under a service's name while
+// the service was not running. No SID means SYSTEM or administrators.
+func ownedBy(connection net.Conn, sid string) bool {
 	handle, ok := connection.(interface{ Fd() uintptr })
 	if !ok {
 		return false
@@ -115,5 +116,11 @@ func ownedBySystem(connection net.Conn) bool {
 		return false
 	}
 	owner, _, err := descriptor.Owner()
-	return err == nil && (owner.IsWellKnown(windows.WinBuiltinAdministratorsSid) || owner.IsWellKnown(windows.WinLocalSystemSid))
+	if err != nil || owner == nil {
+		return false
+	}
+	if sid != "" {
+		return owner.String() == sid
+	}
+	return owner.IsWellKnown(windows.WinBuiltinAdministratorsSid) || owner.IsWellKnown(windows.WinLocalSystemSid)
 }

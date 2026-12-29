@@ -3,6 +3,7 @@ package peer
 import (
 	"context"
 	"errors"
+	"log"
 	"slices"
 	"strings"
 	"sync"
@@ -96,7 +97,9 @@ func (r *Registry) Refresh(ctx context.Context) {
 			if r.probe(ctx, device) {
 				syncContext, cancel := context.WithTimeout(ctx, syncTimeout)
 				defer cancel()
-				_ = r.sync(syncContext, device.ID) // resumes at the next refresh
+				if err := r.sync(syncContext, device.ID); err != nil { // resumes at the next refresh
+					log.Printf("sync files of %s: %v", device.ID, err)
+				}
 			}
 		})
 	}

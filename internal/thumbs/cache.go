@@ -16,9 +16,19 @@ const maxCacheBytes = 512 << 20
 
 var ErrNoThumbnail = errors.New("no thumbnail")
 
-// Decodable lists the types the worker understands. HEIC and video use the
-// Phase 0 fallback: the dashboard shows a placeholder and offers a download.
-var Decodable = map[string]bool{"jpg": true, "jpeg": true, "png": true, "gif": true, "webp": true}
+// decodable lists the types the worker understands and whether they are videos.
+// Others get a placeholder in the dashboard.
+var decodable = map[string]bool{
+	"jpg": false, "jpeg": false, "png": false, "gif": false, "webp": false, "heic": false, "heif": false,
+	"mp4": true, "mov": true, "mkv": true,
+}
+
+// Supports reports whether a file may get a thumbnail. Only images have a size
+// limit, because a video is read in parts.
+func Supports(fileType string, size int64) bool {
+	video, ok := decodable[fileType]
+	return ok && (video || size <= MaxSourceBytes)
+}
 
 // Cache keeps thumbnails on disk, named by file ID and modified time so an
 // edited file never shows its old picture.
@@ -57,7 +67,7 @@ func (c *Cache) Put(id string, modified int64, data []byte) error {
 }
 
 // Make returns the thumbnail for a file, creating it from source if needed.
-func (c *Cache) Make(ctx context.Context, id string, modified int64, source func() (io.ReadCloser, error)) ([]byte, error) {
+func (c *Cache) Make(ctx context.Context, id string, modified int64, fileType string, source func() (io.ReadCloser, error)) ([]byte, error) {
 	select {
 	case c.slots <- struct{}{}:
 		defer func() { <-c.slots }()
@@ -71,9 +81,9 @@ func (c *Cache) Make(ctx context.Context, id string, modified int64, source func
 			return nil, err
 		}
 		defer file.Close()
-		data, err = generate(ctx, file)
-		if ctx.Err() != nil { // the viewer left; says nothing about the image
-			return nil, ctx.Err()
+		data, err = generate(ctx, file, decodable[fileType])
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return nil, err // the viewer left or this PC is busy; says nothing about the file
 		}
 		if err != nil {
 			data = nil

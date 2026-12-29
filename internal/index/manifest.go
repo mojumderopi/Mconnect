@@ -4,14 +4,20 @@ import (
 	"database/sql"
 	"errors"
 	"regexp"
+	"strings"
 	"time"
+	"unicode"
 )
 
 const manifestPageSize = 1000
 
+// maxIndexBytes stops a paired PC from filling this disk: room for millions of files.
+var maxIndexBytes int64 = 4 << 30
+
 var (
 	validFileID      = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	errInvalidRecord = errors.New("invalid manifest record")
+	errIndexFull     = errors.New("the file index is full")
 )
 
 // Manifest is one page of a PC's changes. Generation identifies the database
@@ -92,6 +98,16 @@ func (i *Indexer) ManifestSince(since int64) (Manifest, error) {
 // ApplyManifest stores one page and its cursor together, so an interrupted sync
 // resumes where it stopped. It reports whether another request is needed.
 func (i *Indexer) ApplyManifest(page Manifest) (more bool, err error) {
+	if len(page.Changed)+len(page.Deleted) > manifestPageSize {
+		return false, errInvalidRecord
+	}
+	var size int64
+	if err := i.DB.QueryRow(`SELECT page_count*page_size FROM pragma_page_count, pragma_page_size`).Scan(&size); err != nil {
+		return false, err
+	}
+	if size > maxIndexBytes && len(page.Changed) > 0 {
+		return false, errIndexFull
+	}
 	if err := i.ensureDevice(); err != nil {
 		return false, err
 	}
@@ -116,7 +132,8 @@ func (i *Indexer) ApplyManifest(page Manifest) (more bool, err error) {
 		}
 	}
 	for _, record := range page.Changed {
-		if !validFileID.MatchString(record.ID) || record.Name == "" || record.Path == "" || record.SizeBytes < 0 {
+		if !validFileID.MatchString(record.ID) || record.Name == "" || record.Path == "" || record.SizeBytes < 0 ||
+			strings.ContainsFunc(record.Name+record.Path, unicode.IsControl) {
 			return false, errInvalidRecord
 		}
 		record.FileType = fileType(record.Name)

@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"strconv"
 	"syscall"
 	"time"
 	"unsafe"
@@ -19,8 +20,11 @@ import (
 // WorkerArg is the command line argument that selects RunWorker.
 const WorkerArg = "thumb-worker"
 
+// videoHandleEnv tells the worker which inherited handle is the video.
+const videoHandleEnv = "PC_HUB_VIDEO"
+
 const (
-	workerTimeout  = 20 * time.Second
+	workerTimeout  = 10 * time.Second
 	workerMemory   = 768 << 20
 	maxOutputBytes = 1 << 20
 )
@@ -29,7 +33,9 @@ var procCreateRestrictedToken = windows.NewLazySystemDLL("advapi32.dll").NewProc
 
 // generate runs the worker with no privileges, low integrity, a memory limit
 // and a time limit. A crash or hang there never reaches this process.
-func generate(ctx context.Context, source io.Reader) ([]byte, error) {
+// A video must be an *os.File: it is too large to copy, so the worker gets a
+// read-only handle to it instead.
+func generate(ctx context.Context, source io.Reader, video bool) ([]byte, error) {
 	executable, err := os.Executable()
 	if err != nil {
 		return nil, err
@@ -53,6 +59,19 @@ func generate(ctx context.Context, source io.Reader) ([]byte, error) {
 		Token:         syscall.Token(token),
 		CreationFlags: windows.CREATE_NO_WINDOW | windows.BELOW_NORMAL_PRIORITY_CLASS,
 	}
+	if video {
+		file, ok := source.(*os.File)
+		if !ok {
+			return nil, errors.New("video source is not a file")
+		}
+		shared, err := readOnlyHandle(file)
+		if err != nil {
+			return nil, err
+		}
+		defer windows.CloseHandle(shared)
+		command.SysProcAttr.AdditionalInheritedHandles = []syscall.Handle{syscall.Handle(shared)}
+		command.Env = append(command.Env, videoHandleEnv+"="+strconv.FormatUint(uint64(shared), 10))
+	}
 	input, err := command.StdinPipe()
 	if err != nil {
 		return nil, err
@@ -68,15 +87,29 @@ func generate(ctx context.Context, source io.Reader) ([]byte, error) {
 		_ = command.Wait()
 		return nil, err
 	}
-	_, _ = io.Copy(input, source) // a worker that stops early is reported by Wait
+	if !video {
+		_, _ = io.Copy(input, source) // a worker that stops early is reported by Wait
+	}
 	input.Close()
 	if err := command.Wait(); err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		return nil, err
 	}
 	if !bytes.HasPrefix(output.Bytes(), []byte{0xFF, 0xD8, 0xFF}) {
 		return nil, errors.New("worker returned no thumbnail")
 	}
 	return output.Bytes(), nil
+}
+
+// readOnlyHandle makes a handle the worker can inherit but not write through. It
+// asks for exactly the rights the core grants, because Windows refuses to add any.
+func readOnlyHandle(file *os.File) (windows.Handle, error) {
+	var shared windows.Handle
+	err := windows.DuplicateHandle(windows.CurrentProcess(), windows.Handle(file.Fd()), windows.CurrentProcess(),
+		&shared, windows.FILE_READ_DATA|windows.FILE_READ_ATTRIBUTES|windows.SYNCHRONIZE, true, 0)
+	return shared, err
 }
 
 type limitedBuffer struct{ bytes.Buffer }

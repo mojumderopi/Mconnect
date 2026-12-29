@@ -44,7 +44,8 @@ The caller must be tagged `tag:pchub` and be the pinned controller.
 - Search query: 256 characters
 - Search results: 500 per request
 - Preview: images 20 MiB, text 1 MiB
-- Thumbnail: 20 MiB and 64 million pixels source; 320 pixels output; 20 seconds;
+- Thumbnail: JPEG, PNG, GIF, WebP and HEIC up to 20 MiB; H.264 and HEVC video in
+  MP4, MOV and MKV of any size; 64 million pixels source; 320 pixels output; 10 seconds;
   768 MiB of memory; 512 MiB cache
 - File download: range support, any size, 12 hours
 - Request timeout: 30 seconds

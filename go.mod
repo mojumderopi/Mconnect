@@ -4,6 +4,9 @@ go 1.27.4
 
 require (
 	github.com/Microsoft/go-winio v0.6.4
+	github.com/gen2brain/demux v0.1.2
+	github.com/gen2brain/h264 v0.1.3
+	github.com/gen2brain/h265 v0.3.4
 	golang.org/x/image v0.49.0
 	golang.org/x/sys v0.51.0
 	modernc.org/sqlite v1.64.0

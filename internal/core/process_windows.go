@@ -104,10 +104,11 @@ func isProtectedPID(pid uint32, name string) bool {
 		strings.Contains(lower, "pc-hub") || strings.Contains(lower, "pchub")
 }
 
+// isCritical fails closed: a process it cannot check counts as critical.
 func isCritical(handle windows.Handle) bool {
 	var critical int32
 	ok, _, _ := procIsProcessCritical.Call(uintptr(handle), uintptr(unsafe.Pointer(&critical)))
-	return ok != 0 && critical != 0
+	return ok == 0 || critical != 0
 }
 
 // isProtectedHandle fails closed: a process it cannot identify is protected.

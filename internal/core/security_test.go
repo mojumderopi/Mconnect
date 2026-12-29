@@ -95,6 +95,44 @@ func TestPolicyBlocksBelowBlockedFolders(t *testing.T) {
 	}
 }
 
+func TestPolicyHidesPrivateFiles(t *testing.T) {
+	all := Policy{Mode: AllowAll}
+	for _, path := range []string{
+		`C:\Windows.old\Windows\System32\config\SAM`, `D:\Windows\System32\config\SAM`, `C:\Users\a\NTUSER.DAT`,
+		`C:\Users\a\AppData\Roaming\Thunderbird\Profiles\x\logins.json`, `C:\Users\a\.codex\auth.json`, `C:\Users\a\.codex`,
+	} {
+		if all.checkResolved(path) == nil {
+			t.Errorf("%s was accepted", path)
+		}
+	}
+	for _, path := range []string{`C:\`, `C:\Users\a\Pictures\a.b.jpg`} {
+		if err := all.checkResolved(path); err != nil {
+			t.Errorf("%s: %v", path, err)
+		}
+	}
+	root := t.TempDir() // lies in AppData, which is fine when chosen on purpose
+	selected := Policy{Mode: AllowSelected, SelectedFolders: []string{root}}
+	if _, err := selected.Resolve(mustWrite(t, root, ".codex", "auth.json")); err == nil {
+		t.Error("a file in a dot folder was accepted")
+	}
+}
+
+func TestSharedFolderReplacedByJunction(t *testing.T) {
+	parent, outside := t.TempDir(), t.TempDir()
+	mustWrite(t, outside, "secret.txt")
+	shared := filepath.Join(parent, "shared")
+	if out, err := exec.Command("cmd", "/c", "mklink", "/J", shared, outside).CombinedOutput(); err != nil {
+		t.Fatalf("mklink: %v %s", err, out)
+	}
+	policy := Policy{Mode: AllowSelected, SelectedFolders: []string{shared}}
+	if roots, _ := policy.Roots(); len(roots) != 0 {
+		t.Errorf("shares %v", roots)
+	}
+	if _, err := policy.Resolve(filepath.Join(outside, "secret.txt")); err == nil {
+		t.Error("the junction's target was shared")
+	}
+}
+
 func TestListPages(t *testing.T) {
 	root := t.TempDir()
 	for n := range listPageSize + 3 {
@@ -174,6 +212,17 @@ func TestPipeRefusesNormalUser(t *testing.T) {
 	}
 }
 
+func TestClientChecksPipeOwner(t *testing.T) {
+	client := startPipe(t, &Server{}) // owned by whoever runs this test
+	if err := client.Call("ping", nil, new(string)); err != nil {
+		t.Fatal(err)
+	}
+	client.Owner = NetServiceSID
+	if err := client.Call("ping", nil, new(string)); err != pipe.ErrCoreUnavailable {
+		t.Fatalf("a pipe of another user answered: %v", err)
+	}
+}
+
 func TestKillChecksStartTimeAndProtection(t *testing.T) {
 	child := exec.Command("ping", "-n", "60", "127.0.0.1")
 	if err := child.Start(); err != nil {
@@ -190,6 +239,9 @@ func TestKillChecksStartTimeAndProtection(t *testing.T) {
 		if process.PID == pid {
 			start = process.StartTimeUnixMS
 		}
+	}
+	if !isCritical(0) {
+		t.Error("a process that cannot be checked counts as harmless")
 	}
 	if err := KillProcess(pid, start+1); err == nil {
 		t.Fatal("stale start time was accepted")

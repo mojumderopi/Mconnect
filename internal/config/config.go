@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+
+	"golang.org/x/sys/windows"
 )
 
 var ErrInvalidConfig = errors.New("invalid configuration")
@@ -23,11 +25,16 @@ var (
 
 // DefaultDataDir is the machine-wide folder created by setup.
 func DefaultDataDir() string {
-	programData := os.Getenv("ProgramData")
-	if programData == "" {
-		programData = `C:\ProgramData`
+	return filepath.Join(KnownFolder(windows.FOLDERID_ProgramData, `C:\ProgramData`), "PCHub")
+}
+
+// KnownFolder asks Windows for a system folder. Environment variables will not
+// do: a user can change the ones that an elevated setup sees.
+func KnownFolder(id *windows.KNOWNFOLDERID, usual string) string {
+	if path, err := windows.KnownFolderPath(id, 0); err == nil {
+		return path
 	}
-	return filepath.Join(programData, "PCHub")
+	return usual
 }
 
 // DefaultPath is where both services read their configuration.
@@ -136,6 +143,9 @@ func (c Config) Validate() error {
 	}
 	if c.Tailnet.PinnedDeviceKeys == nil {
 		return errors.New("pinned_device_keys is required")
+	}
+	if c.Device.Role == "peer" && len(c.Tailnet.PinnedDeviceKeys) > 1 {
+		return errors.New("a peer can be paired with one controller only")
 	}
 	for name, key := range c.Tailnet.PinnedDeviceKeys {
 		if !DeviceName.MatchString(name) || name == c.Device.Name || !nodeKey.MatchString(key) {

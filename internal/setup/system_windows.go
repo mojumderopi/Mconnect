@@ -34,14 +34,17 @@ const (
 	writableACL = `O:BAD:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1301bf;;;` + core.NetServiceSID + `)`
 	// The core's audit log is out of the network service's reach.
 	auditACL = `O:BAD:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)`
+	// Low-integrity programs may not read these folders. The thumbnail worker is
+	// one, and it runs as the network service.
+	integrityLabel = `S:(ML;OICI;NRNWNX;;;ME)`
 )
 
-func programDir() string  { return filepath.Join(os.Getenv("ProgramFiles"), "PCHub") }
+func programDir() string  { return filepath.Join(config.KnownFolder(windows.FOLDERID_ProgramFiles, `C:\Program Files`), "PCHub") }
 func programPath() string { return filepath.Join(programDir(), "pc-hub.exe") }
 func oldPath() string     { return filepath.Join(programDir(), "pc-hub.old.exe") }
 func newPath() string     { return filepath.Join(programDir(), "pc-hub.new.exe") }
 func shortcutPath() string {
-	return filepath.Join(os.Getenv("ProgramData"), `Microsoft\Windows\Start Menu\Programs\PC Hub.lnk`)
+	return filepath.Join(config.KnownFolder(windows.FOLDERID_ProgramData, `C:\ProgramData`), `Microsoft\Windows\Start Menu\Programs\PC Hub.lnk`)
 }
 
 func isElevated() bool { return windows.GetCurrentProcessToken().IsElevated() }
@@ -100,6 +103,18 @@ func applyACL(path, sddl string) error {
 		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, owner, nil, dacl, nil)
 }
 
+func applyLabel(path string) error {
+	descriptor, err := windows.SecurityDescriptorFromString(integrityLabel)
+	if err != nil {
+		return err
+	}
+	label, _, err := descriptor.SACL()
+	if err != nil {
+		return err
+	}
+	return windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.LABEL_SECURITY_INFORMATION, nil, nil, nil, label)
+}
+
 // checkOwner refuses a data folder that a normal user prepared in advance: its
 // contents could be links or files of their choosing.
 func checkOwner(path string) error {
@@ -133,7 +148,7 @@ func prepareDataDir() error {
 		if err := os.MkdirAll(path, 0700); err != nil {
 			return err
 		}
-		if err := applyACL(path, folder.sddl); err != nil {
+		if err := errors.Join(applyACL(path, folder.sddl), applyLabel(path)); err != nil {
 			return fmt.Errorf("protect %s: %w", path, err)
 		}
 	}
@@ -192,9 +207,13 @@ func verifySignature(path string) error {
 func createShortcut() error {
 	// The script is fixed; the two paths come from Windows itself.
 	const script = `$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:PCHUB_LINK); $s.TargetPath = $env:PCHUB_TARGET; $s.Save()`
-	command := exec.Command(filepath.Join(os.Getenv("SystemRoot"), `System32\WindowsPowerShell\v1.0\powershell.exe`),
+	windowsDir, err := windows.GetSystemWindowsDirectory()
+	if err != nil {
+		return err
+	}
+	command := exec.Command(filepath.Join(windowsDir, `System32\WindowsPowerShell\v1.0\powershell.exe`),
 		"-NoProfile", "-NonInteractive", "-Command", script)
-	command.Env = append(os.Environ(), "PCHUB_LINK="+shortcutPath(), "PCHUB_TARGET="+programPath())
+	command.Env = []string{"SystemRoot=" + windowsDir, "PCHUB_LINK=" + shortcutPath(), "PCHUB_TARGET=" + programPath()}
 	return command.Run()
 }
 
@@ -231,7 +250,10 @@ func createServices() error {
 		restart := func(wait time.Duration) mgr.RecoveryAction {
 			return mgr.RecoveryAction{Type: mgr.ServiceRestart, Delay: wait}
 		}
-		err = errors.Join(
+		if item.name == service.NetName {
+			err = onlyPrivilege(created.Handle, "SeChangeNotifyPrivilege")
+		}
+		err = errors.Join(err,
 			created.SetRecoveryActions([]mgr.RecoveryAction{restart(5 * time.Second), restart(30 * time.Second), restart(time.Minute)}, 24*60*60),
 			created.SetRecoveryActionsOnNonCrashFailures(true),
 			created.Close(),
@@ -241,6 +263,18 @@ func createServices() error {
 		}
 	}
 	return nil
+}
+
+// onlyPrivilege makes Windows start a service without its other privileges.
+// Services normally get SeImpersonatePrivilege, a known way to become SYSTEM.
+func onlyPrivilege(handle windows.Handle, name string) error {
+	list, err := windows.UTF16FromString(name)
+	if err != nil {
+		return err
+	}
+	list = append(list, 0) // the list ends with an empty string
+	info := struct{ required *uint16 }{&list[0]}
+	return windows.ChangeServiceConfig2(handle, windows.SERVICE_CONFIG_REQUIRED_PRIVILEGES_INFO, (*byte)(unsafe.Pointer(&info)))
 }
 
 func startServices() error {

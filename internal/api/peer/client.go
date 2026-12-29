@@ -60,8 +60,8 @@ func (c *Client) Forward(ctx context.Context, host, route string, query url.Valu
 	target := url.URL{Scheme: "http", Host: net.JoinHostPort(host, port), Path: route, RawQuery: query.Encode()}
 
 	attempts := 5 // a network change can break the first tries
-	if method == http.MethodPost {
-		attempts = 1 // the first try may have worked; never act twice
+	if method == http.MethodPost || route == "/peer/thumb" {
+		attempts = 1 // the first try may have worked, or be keeping the other PC busy
 	}
 	var last error
 	for attempt := range attempts {

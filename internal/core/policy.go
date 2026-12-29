@@ -36,6 +36,12 @@ var alwaysBlockedNames = map[string]bool{
 	"$recycle.bin": true, "system volume information": true,
 }
 
+// Blocked below a shared folder, but not in the path of the folder itself: an
+// administrator who picks a folder inside AppData means it.
+var privateNames = map[string]bool{
+	"appdata": true, "application data": true, "ntuser.dat": true, "system32": true, "windows.old": true,
+}
+
 var alwaysBlockedSuffixes = []string{".pem", ".key", ".kdbx", ".pfx", ".p12", ".ppk"}
 
 var drivePath = regexp.MustCompile(`^[A-Za-z]:\\`)
@@ -108,7 +114,8 @@ func finalPath(file *os.File) (string, error) {
 	}
 }
 
-func finalFolder(path string) (string, error) {
+// FinalFolder returns the link-free path of a folder.
+func FinalFolder(path string) (string, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return "", err
@@ -136,15 +143,41 @@ func (p Policy) checkResolved(resolved string) error {
 	}
 	switch p.Mode {
 	case AllowAll:
-		return nil
+		if !p.hidesBelow(filepath.VolumeName(resolved), resolved) {
+			return nil
+		}
 	case AllowSelected:
 		for _, folder := range p.SelectedFolders {
-			if selected, err := finalFolder(folder); err == nil && Within(resolved, selected) {
+			selected, err := selectedFolder(folder)
+			if err == nil && Within(resolved, selected) && !p.hidesBelow(selected, resolved) {
 				return nil
 			}
 		}
 	}
 	return ErrPolicyDenied
+}
+
+// selectedFolder refuses a folder that is no longer where the administrator
+// chose it, such as one that a user replaced with a junction. Setup stores
+// final paths.
+func selectedFolder(folder string) (string, error) {
+	final, err := FinalFolder(folder)
+	if err != nil {
+		return "", err
+	}
+	if !strings.EqualFold(final, filepath.Clean(folder)) {
+		return "", ErrPolicyDenied
+	}
+	return final, nil
+}
+
+// hidesBelow reports whether a hidden name lies between folder and path.
+func (p Policy) hidesBelow(folder, path string) bool {
+	return slices.ContainsFunc(strings.Split(path[len(folder):], `\`), p.hides)
+}
+
+func (p Policy) hides(name string) bool {
+	return strings.HasPrefix(name, ".") || privateNames[strings.ToLower(name)] || p.IsBlockedName(name)
 }
 
 func (p Policy) IsBlockedName(name string) bool {
@@ -176,7 +209,7 @@ func (p Policy) Roots() ([]string, error) {
 	}
 	roots := []string{}
 	for _, candidate := range candidates {
-		final, err := finalFolder(candidate)
+		final, err := selectedFolder(candidate)
 		if err == nil && p.checkResolved(final) == nil && !slices.Contains(roots, final) {
 			roots = append(roots, final)
 		}
@@ -185,7 +218,7 @@ func (p Policy) Roots() ([]string, error) {
 }
 
 // List returns one page of the plain files and folders in path whose names sort
-// after the given name. Links, dot names and blocked names are left out.
+// after the given name. Links and hidden names are left out.
 func (p Policy) List(path, after string) (Listing, error) {
 	folder, final, err := p.Open(path)
 	if err != nil {
@@ -200,7 +233,7 @@ func (p Policy) List(path, after string) (Listing, error) {
 	listing := Listing{Path: final, Entries: []Entry{}}
 	for _, item := range items {
 		name := item.Name()
-		if name <= after || strings.HasPrefix(name, ".") || p.IsBlockedName(name) {
+		if name <= after || p.hides(name) {
 			continue
 		}
 		if !item.IsDir() && !item.Type().IsRegular() {

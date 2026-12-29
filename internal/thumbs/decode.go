@@ -1,4 +1,4 @@
-// Package thumbs makes thumbnails of untrusted images. Decoding happens only in
+// Package thumbs makes thumbnails of untrusted images and videos. Decoding happens only in
 // a separate, restricted worker process.
 package thumbs
 
@@ -12,7 +12,11 @@ import (
 	"image/jpeg"
 	_ "image/png"
 	"io"
+	"os"
+	"runtime/debug"
+	"strconv"
 
+	"github.com/gen2brain/h265/heic"
 	"golang.org/x/image/draw"
 	_ "golang.org/x/image/webp"
 )
@@ -25,8 +29,13 @@ const (
 
 var errTooLarge = errors.New("image too large")
 
-// RunWorker reads one image from in and writes a JPEG thumbnail to out.
+// RunWorker writes a JPEG thumbnail to out. It reads an image from in, or a video
+// through the read-only handle that generate names in the environment.
 func RunWorker(in io.Reader, out io.Writer) error {
+	debug.SetMemoryLimit(workerMemory * 3 / 4) // collect garbage before the job limit ends the worker
+	if handle := os.Getenv(videoHandleEnv); handle != "" {
+		return videoWorker(handle, in, out)
+	}
 	data, err := io.ReadAll(io.LimitReader(in, MaxSourceBytes+1))
 	if err != nil {
 		return err
@@ -41,7 +50,12 @@ func RunWorker(in io.Reader, out io.Writer) error {
 	if config.Width < 1 || config.Height < 1 || config.Width > maxPixels/config.Height {
 		return errTooLarge
 	}
-	source, _, err := image.Decode(bytes.NewReader(data))
+	var source image.Image
+	if format == "heic" {
+		source, err = decodeHEIC(data, maxPixels)
+	} else {
+		source, _, err = image.Decode(bytes.NewReader(data))
+	}
 	if err != nil {
 		return err
 	}
@@ -49,6 +63,38 @@ func RunWorker(in io.Reader, out io.Writer) error {
 	if format == "jpeg" { // shortcut: EXIF rotation is read from JPEG only, add WebP and PNG if photos show up sideways
 		orientation = jpegOrientation(data)
 	}
+	return writeThumb(out, source, orientation)
+}
+
+// decodeHEIC sets its own limit, because the size in a HEIC header need not be
+// the size that gets decoded.
+func decodeHEIC(data []byte, limit int) (image.Image, error) {
+	return heic.Decode(bytes.NewReader(data), heic.Options{AutoRotate: true, FrameSizeLimit: limit, Threads: 1})
+}
+
+func videoWorker(handle string, in io.Reader, out io.Writer) error {
+	// The end of input says this process is inside its job.
+	if _, err := io.Copy(io.Discard, in); err != nil {
+		return err
+	}
+	number, err := strconv.ParseUint(handle, 10, 64)
+	if err != nil {
+		return err
+	}
+	file := os.NewFile(uintptr(number), "video")
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return err
+	}
+	frame, orientation, err := videoFrame(file, info.Size())
+	if err != nil {
+		return err
+	}
+	return writeThumb(out, frame, orientation)
+}
+
+func writeThumb(out io.Writer, source image.Image, orientation int) error {
 	return jpeg.Encode(out, orient(shrink(source), orientation), &jpeg.Options{Quality: 80})
 }
 

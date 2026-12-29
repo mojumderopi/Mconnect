@@ -1,9 +1,11 @@
 package index
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -250,11 +252,40 @@ func TestManifestCannotOverwriteAnotherDevice(t *testing.T) {
 	records, _ := local.Search("", "", "", 1, 0)
 	remote := New(local.DB, "pc1", nil)
 	remote.PublicKey = "nodekey:pc1"
-	stolen := Record{ID: records[0].ID, Name: "evil.exe", Path: `C:\evil.exe`}
-	if _, err := remote.ApplyManifest(Manifest{Generation: 7, Cursor: 1, Changed: []Record{stolen}, Deleted: []string{records[0].ID}}); err != nil {
+	claimed := Record{ID: records[0].ID, Name: "evil.exe", Path: `C:\evil.exe`}
+	if _, err := remote.ApplyManifest(Manifest{Generation: 7, Cursor: 1, Changed: []Record{claimed}}); err != nil {
+		t.Fatal(err)
+	}
+	mine, ok := local.File(local.DeviceID, claimed.ID)
+	theirs, okTheirs := local.File("pc1", claimed.ID)
+	if !ok || !okTheirs || mine.Name != "mine.txt" || theirs.Name != "evil.exe" {
+		t.Fatalf("the same ID on two devices gave %+v and %+v", mine, theirs)
+	}
+	if _, err := remote.ApplyManifest(Manifest{Generation: 7, Cursor: 2, Deleted: []string{claimed.ID}}); err != nil {
 		t.Fatal(err)
 	}
 	if got := names(t, local, ""); !slices.Equal(got, []string{"mine.txt"}) {
 		t.Fatalf("another device changed the index: %v", got)
+	}
+}
+
+func TestManifestLimits(t *testing.T) {
+	remote, _ := openTestIndexer(t, nil)
+	remote.PublicKey = "nodekey:pc1"
+	good := Record{ID: strings.Repeat("a", 64), Name: "a.txt", Path: `C:\a.txt`}
+	broken := good
+	broken.Path = "C:\\a.txt\nrm"
+	for name, page := range map[string]Manifest{
+		"line break in path": {Changed: []Record{broken}},
+		"page too long":      {Deleted: make([]string, manifestPageSize+1)},
+	} {
+		if _, err := remote.ApplyManifest(page); !errors.Is(err, errInvalidRecord) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	defer func(limit int64) { maxIndexBytes = limit }(maxIndexBytes)
+	maxIndexBytes = 1
+	if _, err := remote.ApplyManifest(Manifest{Changed: []Record{good}}); !errors.Is(err, errIndexFull) {
+		t.Errorf("full index: %v", err)
 	}
 }

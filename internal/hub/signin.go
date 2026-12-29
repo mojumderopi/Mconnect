@@ -12,6 +12,7 @@ import (
 	"github.com/pc-hub/pc-hub/internal/core"
 	"github.com/pc-hub/pc-hub/internal/mesh"
 	"github.com/pc-hub/pc-hub/internal/pipe"
+	"golang.org/x/sys/windows"
 )
 
 const SignInPipeName = `\\.\pipe\PC-Hub-SignIn`
@@ -22,7 +23,12 @@ func (h *hub) listenSignIn(name string) (net.Listener, error) {
 	if name == "" {
 		name = SignInPipeName
 	}
-	return winio.ListenPipe(name, &winio.PipeConfig{SecurityDescriptor: `D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;` +
+	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		return nil, err
+	}
+	// Setup checks this owner, so that nobody else can answer in our name.
+	return winio.ListenPipe(name, &winio.PipeConfig{SecurityDescriptor: `O:` + user.User.Sid.String() + `D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;` +
 		core.NetServiceSID + `)(A;;GRGW;;;` + h.cfg.OwnerSID + `)`})
 }
 

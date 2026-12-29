@@ -84,7 +84,7 @@ func withOrientation(t *testing.T, orientation byte) []byte {
 }
 
 func TestWorkerRotatesAndShrinks(t *testing.T) {
-	data, err := generate(context.Background(), bytes.NewReader(withOrientation(t, 6)))
+	data, err := generate(context.Background(), bytes.NewReader(withOrientation(t, 6)), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,7 +102,7 @@ func TestWorkerRotatesAndShrinks(t *testing.T) {
 }
 
 func TestWorkerIsRestricted(t *testing.T) {
-	if _, err := generate(context.Background(), strings.NewReader("TOKEN")); err != nil {
+	if _, err := generate(context.Background(), strings.NewReader("TOKEN"), false); err != nil {
 		t.Fatalf("worker is not low integrity: %v", err)
 	}
 }
@@ -119,7 +119,7 @@ func TestDamagedImagesOnlyFailTheWorker(t *testing.T) {
 		"empty": {}, "text": []byte("not an image"), "truncated": valid.Bytes()[:60],
 		"huge dimensions": huge, "crash": []byte("CRASH"), "too many bytes": make([]byte, MaxSourceBytes+10),
 	} {
-		if _, err := generate(context.Background(), bytes.NewReader(data)); err == nil {
+		if _, err := generate(context.Background(), bytes.NewReader(data), false); err == nil {
 			t.Errorf("%s gave a thumbnail", name)
 		}
 	}
@@ -132,7 +132,7 @@ func TestCacheRemembersFailuresAndSweeps(t *testing.T) {
 	}
 	opened := 0
 	for range 2 {
-		_, err := cache.Make(context.Background(), "bad", 1, func() (io.ReadCloser, error) {
+		_, err := cache.Make(context.Background(), "bad", 1, "jpg", func() (io.ReadCloser, error) {
 			opened++
 			return io.NopCloser(strings.NewReader("broken")), nil
 		})

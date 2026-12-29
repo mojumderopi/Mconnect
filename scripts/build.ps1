@@ -14,7 +14,8 @@ if (-not $go) {
 
 New-Item -ItemType Directory -Force -Path "dist" | Out-Null
 
-& $go build -trimpath -o "dist\pc-hub.exe" "./cmd/pc-hub"
+# noasm: assembly in the video decoders would escape the bounds checks of Go.
+& $go build -tags noasm -trimpath -o "dist\pc-hub.exe" "./cmd/pc-hub"
 if ($LASTEXITCODE -ne 0) {
     throw "PC Hub build failed."
 }

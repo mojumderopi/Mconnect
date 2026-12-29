@@ -96,6 +96,7 @@ func (h *hub) watchLoop(ctx context.Context) {
 	for sleep(ctx, watchInterval) {
 		var changes core.Changes
 		if h.core.Call("changes", nil, &changes) != nil {
+			h.requestRescan() // changes in a lost answer are not reported again
 			continue
 		}
 		if len(changes.Folders) > 0 {

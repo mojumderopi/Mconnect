@@ -7,8 +7,10 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"unsafe"
 
 	"github.com/pc-hub/pc-hub/internal/config"
 	"github.com/pc-hub/pc-hub/internal/mesh"
@@ -60,6 +62,80 @@ func TestPairingNeedsAnExplicitYes(t *testing.T) {
 	paired, err := choosePins(answers("yes", "Laptop"), cfg, []mesh.Node{laptop})
 	if err != nil || paired.Tailnet.PinnedDeviceKeys["Laptop"] != laptop.Key {
 		t.Fatalf("pins = %v, err = %v", paired.Tailnet.PinnedDeviceKeys, err)
+	}
+	other := mesh.Node{Name: "pc-hub-pc2", Key: "nodekey:" + strings.Repeat("b", 64)}
+	if _, err := choosePins(answers("yes", "PC2"), paired, []mesh.Node{other}); err == nil || len(paired.Tailnet.PinnedDeviceKeys) != 1 {
+		t.Fatal("a peer accepted a second controller")
+	}
+}
+
+func TestRoleChangeEndsPairings(t *testing.T) {
+	cfg, err := testConfig(t, "Laptop", "controller", "no_file_access", "no")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Tailnet.PinnedDeviceKeys["PC1"] = "nodekey:" + strings.Repeat("a", 64)
+	if cfg, err = askConfig(answers("", "controller", "", "no"), cfg); err != nil || len(cfg.Tailnet.PinnedDeviceKeys) != 1 {
+		t.Fatalf("same role: pins = %v, err = %v", cfg.Tailnet.PinnedDeviceKeys, err)
+	}
+	if cfg, err = askConfig(answers("", "peer", "", "no"), cfg); err != nil || len(cfg.Tailnet.PinnedDeviceKeys) != 0 {
+		t.Fatalf("new role: pins = %v, err = %v", cfg.Tailnet.PinnedDeviceKeys, err)
+	}
+}
+
+func TestDashboardLink(t *testing.T) {
+	if !dashboardLink.MatchString("http://127.0.0.1:8080/#aB3_-x") {
+		t.Error("the real link was refused")
+	}
+	for _, link := range []string{"", `C:\Windows\System32\calc.exe`, "http://127.0.0.1:8080/", "http://127.0.0.1:8080.evil.test/#a",
+		"http://127.0.0.1:8080/#a\nb", "file:///C:/x.exe", "http://127.0.0.1:8080/#a b"} {
+		if dashboardLink.MatchString(link) {
+			t.Errorf("%q was accepted", link)
+		}
+	}
+}
+
+// A thumbnail worker that was taken over must not read the index or the keys.
+func TestLowIntegrityCannotReadDataFolder(t *testing.T) {
+	dir := t.TempDir()
+	if err := applyLabel(dir); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "index.db") // inherits the label
+	if err := os.WriteFile(path, []byte("private"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.ReadFile(path); err != nil {
+		t.Fatalf("normal integrity: %v", err)
+	}
+	var own, low windows.Token
+	if err := windows.OpenProcessToken(windows.CurrentProcess(), windows.TOKEN_DUPLICATE|windows.TOKEN_QUERY, &own); err != nil {
+		t.Fatal(err)
+	}
+	defer own.Close()
+	if err := windows.DuplicateTokenEx(own, windows.TOKEN_ALL_ACCESS, nil, windows.SecurityImpersonation, windows.TokenImpersonation, &low); err != nil {
+		t.Fatal(err)
+	}
+	defer low.Close()
+	sid, err := windows.CreateWellKnownSid(windows.WinLowLabelSid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	label := windows.Tokenmandatorylabel{Label: windows.SIDAndAttributes{Sid: sid, Attributes: windows.SE_GROUP_INTEGRITY}}
+	if err := windows.SetTokenInformation(low, windows.TokenIntegrityLevel, (*byte)(unsafe.Pointer(&label)), label.Size()); err != nil {
+		t.Fatal(err)
+	}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	if err := windows.SetThreadToken(nil, low); err != nil {
+		t.Fatal(err)
+	}
+	_, err = os.ReadFile(path)
+	if revert := windows.RevertToSelf(); revert != nil {
+		t.Fatal(revert)
+	}
+	if !os.IsPermission(err) {
+		t.Fatalf("low integrity read the file: %v", err)
 	}
 }
 

@@ -10,18 +10,23 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/pc-hub/pc-hub/internal/config"
+	"github.com/pc-hub/pc-hub/internal/core"
 	"github.com/pc-hub/pc-hub/internal/hub"
 	"github.com/pc-hub/pc-hub/internal/mesh"
 	"github.com/pc-hub/pc-hub/internal/pipe"
 	"golang.org/x/sys/windows"
 )
 
-var signInPipe = &pipe.Client{Name: hub.SignInPipeName, Timeout: 10 * time.Second}
+var signInPipe = &pipe.Client{Name: hub.SignInPipeName, Owner: core.NetServiceSID, Timeout: 10 * time.Second}
+
+// Windows would run a program if a link named one.
+var dashboardLink = regexp.MustCompile(`^http://127\.0\.0\.1:8080/#[A-Za-z0-9_-]+$`)
 
 // Open shows the dashboard to the signed-in owner.
 func Open() error {
@@ -30,6 +35,9 @@ func Open() error {
 	}
 	if err := signInPipe.Call("sign_in", nil, &link); err != nil {
 		return errors.New("PC Hub is not running for this Windows user; run: pc-hub setup")
+	}
+	if !dashboardLink.MatchString(link.URL) {
+		return errors.New("PC Hub returned an unexpected dashboard link")
 	}
 	return shellOpen("open", link.URL, "")
 }
@@ -141,9 +149,15 @@ func defaultConfig() config.Config {
 func askConfig(p *prompt, cfg config.Config) (config.Config, error) {
 	var err error
 	cfg.Device.Name = p.ask("Name of this PC", cfg.Device.Name)
+	role := cfg.Device.Role
 	if cfg.Device.Role, err = p.choose("Role: the Laptop is the controller, every other PC is a peer",
 		[]string{"controller", "peer"}, cfg.Device.Role); err != nil {
 		return cfg, err
+	}
+	if cfg.Device.Role != role && len(cfg.Tailnet.PinnedDeviceKeys) > 0 {
+		// The PCs a Laptop controls must not become the controllers of a peer.
+		cfg.Tailnet.PinnedDeviceKeys = map[string]string{}
+		fmt.Fprintln(p.out, "The role changed, so this PC is no longer paired with any other PC.")
 	}
 	if cfg.AccessMode, err = p.choose("Files other PCs may see",
 		[]string{"allow_all", "allow_selected", "no_file_access"}, cfg.AccessMode); err != nil {
@@ -161,7 +175,13 @@ func askConfig(p *prompt, cfg config.Config) (config.Config, error) {
 					fmt.Fprintln(p.out, "That is not a folder with a full path.")
 					continue
 				}
-				cfg.SelectedFolders = append(cfg.SelectedFolders, filepath.Clean(folder))
+				final, err := core.FinalFolder(folder)
+				if err != nil {
+					fmt.Fprintln(p.out, "That folder is not on a drive of this PC.")
+					continue
+				}
+				fmt.Fprintln(p.out, "Sharing", final)
+				cfg.SelectedFolders = append(cfg.SelectedFolders, final)
 			}
 		}
 	}
@@ -261,7 +281,7 @@ func runSetup(p *prompt, arguments []string) error {
 	if err := createServices(); err != nil {
 		return err
 	}
-	if err := startServices(); err != nil {
+	if err := startAndCheck(); err != nil {
 		return err
 	}
 	if err := createShortcut(); err != nil {
@@ -272,6 +292,9 @@ func runSetup(p *prompt, arguments []string) error {
 		return err
 	}
 	fmt.Fprintf(p.out, "\nInstalled. This PC's key:\n  %s\nCompare it with the key shown on the other PC when you pair.\n\n", state.Key)
+	if cfg.Device.Role == "peer" && len(cfg.Tailnet.PinnedDeviceKeys) > 0 {
+		return nil
+	}
 	if p.yes("Pair with another PC now", true) {
 		return runPair(p, nil)
 	}
@@ -314,13 +337,17 @@ func runPair(p *prompt, _ []string) error {
 
 // choosePins asks about every tagged device that is not trusted yet.
 func choosePins(p *prompt, cfg config.Config, nodes []mesh.Node) (config.Config, error) {
+	peer := cfg.Device.Role == "peer"
+	if peer && len(cfg.Tailnet.PinnedDeviceKeys) > 0 {
+		return cfg, errors.New("this PC already has a controller; unpair it first")
+	}
 	changed := false
 	for _, node := range nodes {
 		if slices.Contains(mapValues(cfg.Tailnet.PinnedDeviceKeys), node.Key) {
 			continue
 		}
 		fmt.Fprintf(p.out, "\nFound %q with key\n  %s\n", node.Name, node.Key)
-		if cfg.Device.Role == "peer" {
+		if peer {
 			fmt.Fprintln(p.out, "Pair ONLY your Laptop here: a paired device can open shared files and end processes.")
 		}
 		if !p.yes("Does that PC show exactly the same key, and do you want to pair it", false) {
@@ -332,6 +359,9 @@ func choosePins(p *prompt, cfg config.Config, nodes []mesh.Node) (config.Config,
 		}
 		cfg.Tailnet.PinnedDeviceKeys[name] = node.Key
 		changed = true
+		if peer {
+			break
+		}
 	}
 	if !changed {
 		return cfg, errors.New("nothing paired; set up the other PC first, then run: pc-hub pair")
@@ -422,7 +452,9 @@ func startAndCheck() error {
 	var err error
 	for range 30 {
 		var state mesh.State
-		if err = signInPipe.Call("state", nil, &state); err == nil {
+		var pong string
+		err = errors.Join(signInPipe.Call("state", nil, &state), (&pipe.Client{}).Call("ping", nil, &pong))
+		if err == nil {
 			return nil
 		}
 		time.Sleep(time.Second)

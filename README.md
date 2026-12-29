@@ -30,5 +30,6 @@ The quality script runs tests, `go vet`, and `govulncheck`.
 Follow [the runbook](docs/runbook.md). In short: `pc-hub setup` on every PC, then
 `pc-hub pair`, then open PC Hub from the Start menu.
 
-HEIC photos and videos show a placeholder and can be downloaded; they have no
-thumbnails.
+HEIC photos and MP4, MOV and MKV videos (H.264 or HEVC) get thumbnails without any
+Windows codec. Other videos, such as WebM and AVI, show a placeholder. All of them
+open by downloading.

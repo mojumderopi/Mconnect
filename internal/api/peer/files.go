@@ -74,11 +74,11 @@ func (f *Files) ServeThumb(w http.ResponseWriter, r *http.Request, id string) {
 		writeError(w, http.StatusNotFound, "file_not_found")
 		return
 	}
-	if !thumbs.Decodable[record.FileType] || record.SizeBytes > thumbs.MaxSourceBytes {
+	if !thumbs.Supports(record.FileType, record.SizeBytes) {
 		writeError(w, http.StatusUnsupportedMediaType, "no_thumbnail")
 		return
 	}
-	data, err := f.Thumbs.Make(r.Context(), id, record.ModifiedUnixMS, func() (io.ReadCloser, error) {
+	data, err := f.Thumbs.Make(r.Context(), id, record.ModifiedUnixMS, record.FileType, func() (io.ReadCloser, error) {
 		return f.Opener.OpenFile(record.Path)
 	})
 	if err != nil {

@@ -372,11 +372,12 @@ func (h *Handler) peerFile(w http.ResponseWriter, r *http.Request, record indexs
 
 // peerThumb keeps a copy, so photos of a PC that is off still show.
 func (h *Handler) peerThumb(w http.ResponseWriter, r *http.Request, record indexstore.Record) {
-	if !thumbs.Decodable[record.FileType] {
+	if !thumbs.Supports(record.FileType, record.SizeBytes) {
 		writeLocalError(w, http.StatusUnsupportedMediaType, "no_thumbnail")
 		return
 	}
-	if data, cached := h.Files.Thumbs.Get(record.ID, record.ModifiedUnixMS); cached && len(data) > 0 {
+	key := record.ID + "-" + record.DeviceID // another PC may claim the same ID
+	if data, cached := h.Files.Thumbs.Get(key, record.ModifiedUnixMS); cached && len(data) > 0 {
 		peer.WriteThumb(w, data)
 		return
 	}
@@ -390,7 +391,7 @@ func (h *Handler) peerThumb(w http.ResponseWriter, r *http.Request, record index
 		writeLocalError(w, http.StatusUnsupportedMediaType, "no_thumbnail")
 		return
 	}
-	_ = h.Files.Thumbs.Put(record.ID, record.ModifiedUnixMS, data)
+	_ = h.Files.Thumbs.Put(key, record.ModifiedUnixMS, data)
 	peer.WriteThumb(w, data)
 }
 
